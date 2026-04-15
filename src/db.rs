@@ -73,7 +73,8 @@ impl Db {
              CREATE INDEX IF NOT EXISTS idx_time_entries_date
                  ON time_entries(spent_date);
 
-             CREATE VIEW IF NOT EXISTS recent_combos AS
+             DROP VIEW IF EXISTS recent_combos;
+             CREATE VIEW recent_combos AS
              SELECT
                  te.project_id,
                  te.task_id,
@@ -86,7 +87,8 @@ impl Db {
                  MAX(te.spent_date) as last_used
              FROM time_entries te
              JOIN projects p ON p.id = te.project_id
-             WHERE p.is_active = 1
+             JOIN tasks t ON t.id = te.task_id AND t.project_id = te.project_id
+             WHERE p.is_active = 1 AND t.is_active = 1
              GROUP BY te.project_id, te.task_id
              ORDER BY last_used DESC, use_count DESC;",
         )?;
@@ -209,6 +211,13 @@ impl Db {
             Some(Err(e)) => Err(e.into()),
             None => Ok(None),
         }
+    }
+
+    pub fn deactivate_all_assignments(&self) -> Result<(), DbError> {
+        self.conn
+            .execute("UPDATE projects SET is_active = 0", [])?;
+        self.conn.execute("UPDATE tasks SET is_active = 0", [])?;
+        Ok(())
     }
 
     pub fn clear_running_flags(&self) -> Result<(), DbError> {
@@ -382,5 +391,93 @@ mod tests {
         assert_eq!(combos.len(), 2);
         assert_eq!(combos[0].project_code, "B");
         assert_eq!(combos[0].use_count, 3);
+    }
+
+    #[test]
+    fn deactivated_assignments_excluded_from_combos() {
+        let db = Db::open_memory().unwrap();
+        db.upsert_project(&Project {
+            id: 1,
+            client_id: 100,
+            client_name: "Acme".into(),
+            name: "Alpha".into(),
+            code: "A".into(),
+            is_active: true,
+            is_billable: true,
+        })
+        .unwrap();
+        db.upsert_project(&Project {
+            id: 2,
+            client_id: 200,
+            client_name: "Gone".into(),
+            name: "Removed".into(),
+            code: "G".into(),
+            is_active: true,
+            is_billable: true,
+        })
+        .unwrap();
+        db.upsert_task(&Task {
+            id: 10,
+            project_id: 1,
+            name: "Dev".into(),
+            is_billable: true,
+            is_active: true,
+        })
+        .unwrap();
+        db.upsert_task(&Task {
+            id: 20,
+            project_id: 2,
+            name: "Dev".into(),
+            is_billable: true,
+            is_active: true,
+        })
+        .unwrap();
+
+        let base = TimeEntry {
+            id: 0,
+            project_id: 0,
+            task_id: 0,
+            spent_date: "2026-04-10".into(),
+            started_time: Some("09:00".into()),
+            ended_time: Some("10:00".into()),
+            hours: 1.0,
+            notes: String::new(),
+            is_running: false,
+            timer_started_at: None,
+            project_code: String::new(),
+            project_name: String::new(),
+            client_name: String::new(),
+            task_name: "Dev".into(),
+        };
+        db.upsert_time_entry(&TimeEntry {
+            id: 1, project_id: 1, task_id: 10,
+            project_code: "A".into(), project_name: "Alpha".into(),
+            client_name: "Acme".into(), ..base.clone()
+        }).unwrap();
+        db.upsert_time_entry(&TimeEntry {
+            id: 2, project_id: 2, task_id: 20,
+            project_code: "G".into(), project_name: "Removed".into(),
+            client_name: "Gone".into(), ..base.clone()
+        }).unwrap();
+
+        // Both visible initially
+        assert_eq!(db.get_recent_combos(10).unwrap().len(), 2);
+
+        // Simulate assignment sync: deactivate all, then only re-activate project 1
+        db.deactivate_all_assignments().unwrap();
+        db.upsert_project(&Project {
+            id: 1, client_id: 100, client_name: "Acme".into(),
+            name: "Alpha".into(), code: "A".into(),
+            is_active: true, is_billable: true,
+        }).unwrap();
+        db.upsert_task(&Task {
+            id: 10, project_id: 1, name: "Dev".into(),
+            is_billable: true, is_active: true,
+        }).unwrap();
+
+        // Only project A remains
+        let combos = db.get_recent_combos(10).unwrap();
+        assert_eq!(combos.len(), 1);
+        assert_eq!(combos[0].project_code, "A");
     }
 }

@@ -41,6 +41,7 @@ impl HarvestClient {
     }
 
     pub fn sync_project_assignments(&self, db: &Db) -> Result<(), ApiError> {
+        let _ = db.deactivate_all_assignments();
         let mut page = 1u32;
         loop {
             let resp: ProjectAssignmentsPage = self
