@@ -3,6 +3,7 @@ use harvester::api::HarvestClient;
 use harvester::credentials;
 use harvester::db::Db;
 use harvester::fuzzy;
+use harvester::user_config::{self, InitConfigStatus};
 use std::env;
 
 fn main() {
@@ -18,6 +19,7 @@ fn main() {
         "stop" => cmd_stop(),
         "sync" => cmd_sync(),
         "setup" => cmd_setup(),
+        "config" => cmd_config(&args[2..]),
         _ => print_help(),
     }
 }
@@ -34,8 +36,54 @@ Commands:
   start     Start a timer (fuzzy match: harvester-cli start <query>)
   stop      Stop the running timer
   sync      Sync projects and time entries from Harvest
-  setup     Store credentials in OS keychain"
+  setup     Store credentials in OS keychain
+  config    Manage user config (subcommands: init, path)"
     );
+}
+
+fn cmd_config(args: &[String]) {
+    let sub = args.first().map(String::as_str).unwrap_or("help");
+    match sub {
+        "init" => cmd_config_init(),
+        "path" => cmd_config_path(),
+        _ => print_config_help(),
+    }
+}
+
+fn print_config_help() {
+    eprintln!(
+        "harvester-cli config
+
+Usage:
+  harvester-cli config init    Create default config.toml in user config dir
+  harvester-cli config path    Print config file path"
+    );
+}
+
+fn cmd_config_init() {
+    match user_config::init_user_config() {
+        Ok(InitConfigStatus::Created(path)) => {
+            println!("Created config file: {}", path.display());
+            println!("Edit [theme] values and restart harvester.");
+        }
+        Ok(InitConfigStatus::AlreadyExists(path)) => {
+            println!("Config file already exists: {}", path.display());
+        }
+        Err(err) => {
+            eprintln!("Error: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn cmd_config_path() {
+    match user_config::config_path() {
+        Ok(path) => println!("{}", path.display()),
+        Err(err) => {
+            eprintln!("Error: {err}");
+            std::process::exit(1);
+        }
+    }
 }
 
 fn load_or_die() -> (Db, HarvestClient) {

@@ -172,11 +172,20 @@ pub struct Palette {
 }
 
 pub fn generate(fg: Color, bg: Color, opacity: f32) -> Palette {
+    generate_with_accent(fg, bg, opacity, None)
+}
+
+pub fn generate_with_accent(
+    fg: Color,
+    bg: Color,
+    opacity: f32,
+    accent_override: Option<Color>,
+) -> Palette {
     let alpha = (opacity * 255.0).clamp(0.0, 255.0) as u8;
     let is_dark = bg.luminance() < fg.luminance();
     let fg_hsl = fg.to_hsl();
     let bg_hsl = bg.to_hsl();
-    let accent = derive_accent(fg_hsl, bg_hsl, is_dark);
+    let accent = accent_override.unwrap_or_else(|| derive_accent(fg_hsl, bg_hsl, is_dark));
 
     if is_dark {
         let accent_hsl = accent.to_hsl();
@@ -299,6 +308,20 @@ mod tests {
             hsl.s > 0.5,
             "accent should be saturated for monochrome input"
         );
+    }
+
+    #[test]
+    fn accent_override_is_used() {
+        let forced = Color::new(0x33, 0x66, 0xFF);
+        let p = generate_with_accent(
+            Color::new(0xE0, 0xDE, 0xF4),
+            Color::new(0x19, 0x17, 0x24),
+            0.92,
+            Some(forced),
+        );
+
+        assert_eq!(p.accent, forced);
+        assert_eq!(p.accent_bar, forced);
     }
 
     #[test]

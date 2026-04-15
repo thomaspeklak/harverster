@@ -7,6 +7,7 @@ use harvester::db::Db;
 use harvester::fuzzy::{self, RankedResult};
 use harvester::models::{RankedCombo, TimeEntry};
 use harvester::palette::{self, Color, Palette};
+use harvester::user_config;
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -83,10 +84,18 @@ impl App {
         vis.window_fill = Color32::TRANSPARENT;
         cc.egui_ctx.set_visuals(vis);
 
-        let pal = palette::generate(
-            Color::new(0xE4, 0xE4, 0xE8),
-            Color::new(0x1A, 0x1A, 0x1E),
-            0.95,
+        let theme = match user_config::load_theme_settings() {
+            Ok(theme) => theme,
+            Err(err) => {
+                log::warn!("Failed to load user theme config: {err}. Using defaults.");
+                user_config::ThemeSettings::default()
+            }
+        };
+        let pal = palette::generate_with_accent(
+            theme.foreground,
+            theme.background,
+            theme.opacity,
+            theme.accent,
         );
         let date = Local::now().format("%Y-%m-%d").to_string();
         let config = credentials::load_config().ok();
