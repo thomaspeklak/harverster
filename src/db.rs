@@ -1,0 +1,378 @@
+use crate::models::{Project, RankedCombo, Task, TimeEntry};
+use rusqlite::{Connection, Result as SqlResult, params};
+use std::path::Path;
+use thiserror::Error;
+
+#[derive(Error, Debug)]
+pub enum DbError {
+    #[error("sqlite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+}
+
+pub struct Db {
+    conn: Connection,
+}
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Self, DbError> {
+        let conn = Connection::open(path)?;
+        let mut db = Self { conn };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    pub fn open_memory() -> Result<Self, DbError> {
+        let conn = Connection::open_in_memory()?;
+        let mut db = Self { conn };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    fn migrate(&mut self) -> Result<(), DbError> {
+        self.conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA foreign_keys=ON;
+
+             CREATE TABLE IF NOT EXISTS projects (
+                 id INTEGER PRIMARY KEY,
+                 client_id INTEGER NOT NULL,
+                 client_name TEXT NOT NULL,
+                 name TEXT NOT NULL,
+                 code TEXT NOT NULL DEFAULT '',
+                 is_active INTEGER NOT NULL DEFAULT 1,
+                 is_billable INTEGER NOT NULL DEFAULT 1
+             );
+
+             CREATE TABLE IF NOT EXISTS tasks (
+                 id INTEGER PRIMARY KEY,
+                 project_id INTEGER NOT NULL REFERENCES projects(id),
+                 name TEXT NOT NULL,
+                 is_billable INTEGER NOT NULL DEFAULT 1,
+                 is_active INTEGER NOT NULL DEFAULT 1,
+                 UNIQUE(project_id, id)
+             );
+
+             CREATE TABLE IF NOT EXISTS time_entries (
+                 id INTEGER PRIMARY KEY,
+                 project_id INTEGER NOT NULL REFERENCES projects(id),
+                 task_id INTEGER NOT NULL,
+                 spent_date TEXT NOT NULL,
+                 started_time TEXT,
+                 ended_time TEXT,
+                 hours REAL NOT NULL DEFAULT 0,
+                 notes TEXT NOT NULL DEFAULT '',
+                 is_running INTEGER NOT NULL DEFAULT 0,
+                 timer_started_at TEXT,
+                 project_code TEXT NOT NULL DEFAULT '',
+                 project_name TEXT NOT NULL DEFAULT '',
+                 client_name TEXT NOT NULL DEFAULT '',
+                 task_name TEXT NOT NULL DEFAULT '',
+                 synced_at TEXT NOT NULL DEFAULT (datetime('now'))
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_time_entries_date
+                 ON time_entries(spent_date);
+
+             CREATE VIEW IF NOT EXISTS recent_combos AS
+             SELECT
+                 te.project_id,
+                 te.task_id,
+                 te.project_code,
+                 te.project_name,
+                 te.client_name,
+                 te.task_name,
+                 p.is_billable,
+                 COUNT(*) as use_count,
+                 MAX(te.spent_date) as last_used
+             FROM time_entries te
+             JOIN projects p ON p.id = te.project_id
+             WHERE p.is_active = 1
+             GROUP BY te.project_id, te.task_id
+             ORDER BY last_used DESC, use_count DESC;",
+        )?;
+        Ok(())
+    }
+
+    pub fn upsert_project(&self, p: &Project) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO projects (id, client_id, client_name, name, code, is_active, is_billable)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+                 client_id=excluded.client_id, client_name=excluded.client_name,
+                 name=excluded.name, code=excluded.code,
+                 is_active=excluded.is_active, is_billable=excluded.is_billable",
+            params![
+                p.id,
+                p.client_id,
+                p.client_name,
+                p.name,
+                p.code,
+                p.is_active,
+                p.is_billable
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn upsert_task(&self, t: &Task) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO tasks (id, project_id, name, is_billable, is_active)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+                 name=excluded.name, is_billable=excluded.is_billable,
+                 is_active=excluded.is_active",
+            params![t.id, t.project_id, t.name, t.is_billable, t.is_active],
+        )?;
+        Ok(())
+    }
+
+    pub fn upsert_time_entry(&self, e: &TimeEntry) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO time_entries
+                 (id, project_id, task_id, spent_date, started_time, ended_time,
+                  hours, notes, is_running, timer_started_at,
+                  project_code, project_name, client_name, task_name)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+             ON CONFLICT(id) DO UPDATE SET
+                 project_id=excluded.project_id, task_id=excluded.task_id,
+                 spent_date=excluded.spent_date, started_time=excluded.started_time,
+                 ended_time=excluded.ended_time, hours=excluded.hours,
+                 notes=excluded.notes, is_running=excluded.is_running,
+                 timer_started_at=excluded.timer_started_at,
+                 project_code=excluded.project_code, project_name=excluded.project_name,
+                 client_name=excluded.client_name, task_name=excluded.task_name,
+                 synced_at=datetime('now')",
+            params![
+                e.id,
+                e.project_id,
+                e.task_id,
+                e.spent_date,
+                e.started_time,
+                e.ended_time,
+                e.hours,
+                e.notes,
+                e.is_running,
+                e.timer_started_at,
+                e.project_code,
+                e.project_name,
+                e.client_name,
+                e.task_name,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_recent_combos(&self, limit: u32) -> Result<Vec<RankedCombo>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT project_id, task_id, project_code, project_name, client_name,
+                    task_name, is_billable, use_count, last_used
+             FROM recent_combos LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], |row| {
+            Ok(RankedCombo {
+                project_id: row.get(0)?,
+                task_id: row.get(1)?,
+                project_code: row.get(2)?,
+                project_name: row.get(3)?,
+                client_name: row.get(4)?,
+                task_name: row.get(5)?,
+                is_billable: row.get(6)?,
+                use_count: row.get(7)?,
+                last_used: row.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<SqlResult<Vec<_>>>()?)
+    }
+
+    pub fn get_today_entries(&self, date: &str) -> Result<Vec<TimeEntry>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, project_id, task_id, spent_date, started_time, ended_time,
+                    hours, notes, is_running, timer_started_at,
+                    project_code, project_name, client_name, task_name
+             FROM time_entries WHERE spent_date = ?1
+             ORDER BY started_time IS NULL, started_time ASC",
+        )?;
+        let rows = stmt.query_map(params![date], row_to_time_entry)?;
+        Ok(rows.collect::<SqlResult<Vec<_>>>()?)
+    }
+
+    pub fn get_running_entry(&self) -> Result<Option<TimeEntry>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, project_id, task_id, spent_date, started_time, ended_time,
+                    hours, notes, is_running, timer_started_at,
+                    project_code, project_name, client_name, task_name
+             FROM time_entries WHERE is_running = 1 LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map([], row_to_time_entry)?;
+        match rows.next() {
+            Some(Ok(entry)) => Ok(Some(entry)),
+            Some(Err(e)) => Err(e.into()),
+            None => Ok(None),
+        }
+    }
+
+    pub fn delete_time_entry(&self, id: i64) -> Result<(), DbError> {
+        self.conn
+            .execute("DELETE FROM time_entries WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+}
+
+fn row_to_time_entry(row: &rusqlite::Row) -> SqlResult<TimeEntry> {
+    Ok(TimeEntry {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        task_id: row.get(2)?,
+        spent_date: row.get(3)?,
+        started_time: row.get(4)?,
+        ended_time: row.get(5)?,
+        hours: row.get(6)?,
+        notes: row.get(7)?,
+        is_running: row.get(8)?,
+        timer_started_at: row.get(9)?,
+        project_code: row.get(10)?,
+        project_name: row.get(11)?,
+        client_name: row.get(12)?,
+        task_name: row.get(13)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_in_memory_and_upsert() {
+        let db = Db::open_memory().unwrap();
+        db.upsert_project(&Project {
+            id: 1,
+            client_id: 100,
+            client_name: "Acme".into(),
+            name: "Widget".into(),
+            code: "ACM-W".into(),
+            is_active: true,
+            is_billable: true,
+        })
+        .unwrap();
+        db.upsert_task(&Task {
+            id: 10,
+            project_id: 1,
+            name: "Building".into(),
+            is_billable: true,
+            is_active: true,
+        })
+        .unwrap();
+        db.upsert_time_entry(&TimeEntry {
+            id: 1000,
+            project_id: 1,
+            task_id: 10,
+            spent_date: "2026-04-14".into(),
+            started_time: Some("09:00".into()),
+            ended_time: Some("10:00".into()),
+            hours: 1.0,
+            notes: String::new(),
+            is_running: false,
+            timer_started_at: None,
+            project_code: "ACM-W".into(),
+            project_name: "Widget".into(),
+            client_name: "Acme".into(),
+            task_name: "Building".into(),
+        })
+        .unwrap();
+
+        let entries = db.get_today_entries("2026-04-14").unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].project_code, "ACM-W");
+    }
+
+    #[test]
+    fn recent_combos_ranked_by_frequency() {
+        let db = Db::open_memory().unwrap();
+        db.upsert_project(&Project {
+            id: 1,
+            client_id: 100,
+            client_name: "Acme".into(),
+            name: "Alpha".into(),
+            code: "A".into(),
+            is_active: true,
+            is_billable: true,
+        })
+        .unwrap();
+        db.upsert_project(&Project {
+            id: 2,
+            client_id: 200,
+            client_name: "Beta".into(),
+            name: "Bravo".into(),
+            code: "B".into(),
+            is_active: true,
+            is_billable: true,
+        })
+        .unwrap();
+        db.upsert_task(&Task {
+            id: 10,
+            project_id: 1,
+            name: "Dev".into(),
+            is_billable: true,
+            is_active: true,
+        })
+        .unwrap();
+        db.upsert_task(&Task {
+            id: 20,
+            project_id: 2,
+            name: "Dev".into(),
+            is_billable: true,
+            is_active: true,
+        })
+        .unwrap();
+
+        let base = TimeEntry {
+            id: 0,
+            project_id: 0,
+            task_id: 0,
+            spent_date: String::new(),
+            started_time: Some("09:00".into()),
+            ended_time: Some("10:00".into()),
+            hours: 1.0,
+            notes: String::new(),
+            is_running: false,
+            timer_started_at: None,
+            project_code: String::new(),
+            project_name: String::new(),
+            client_name: String::new(),
+            task_name: "Dev".into(),
+        };
+
+        // A used once
+        db.upsert_time_entry(&TimeEntry {
+            id: 1,
+            project_id: 1,
+            task_id: 10,
+            spent_date: "2026-04-10".into(),
+            project_code: "A".into(),
+            project_name: "Alpha".into(),
+            client_name: "Acme".into(),
+            ..base.clone()
+        })
+        .unwrap();
+
+        // B used three times
+        for (i, date) in [(2, "2026-04-11"), (3, "2026-04-12"), (4, "2026-04-13")] {
+            db.upsert_time_entry(&TimeEntry {
+                id: i,
+                project_id: 2,
+                task_id: 20,
+                spent_date: date.into(),
+                project_code: "B".into(),
+                project_name: "Bravo".into(),
+                client_name: "Beta".into(),
+                ..base.clone()
+            })
+            .unwrap();
+        }
+
+        let combos = db.get_recent_combos(10).unwrap();
+        assert_eq!(combos.len(), 2);
+        assert_eq!(combos[0].project_code, "B");
+        assert_eq!(combos[0].use_count, 3);
+    }
+}

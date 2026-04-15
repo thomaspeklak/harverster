@@ -1,0 +1,219 @@
+use chrono::Local;
+use harvester::api::HarvestClient;
+use harvester::credentials;
+use harvester::db::Db;
+use harvester::fuzzy;
+use std::env;
+
+fn main() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("harvester=info"))
+        .init();
+    let args: Vec<String> = env::args().collect();
+    let cmd = args.get(1).map(String::as_str).unwrap_or("help");
+
+    match cmd {
+        "status" => cmd_status(),
+        "today" => cmd_today(),
+        "start" => cmd_start(&args[2..]),
+        "stop" => cmd_stop(),
+        "sync" => cmd_sync(),
+        "setup" => cmd_setup(),
+        _ => print_help(),
+    }
+}
+
+fn print_help() {
+    eprintln!(
+        "harvester-cli - Harvest time tracking CLI
+
+Usage: harvester-cli <command> [args]
+
+Commands:
+  status    Show running timer
+  today     Show today's entries
+  start     Start a timer (fuzzy match: harvester-cli start <query>)
+  stop      Stop the running timer
+  sync      Sync projects and time entries from Harvest
+  setup     Store credentials in OS keychain"
+    );
+}
+
+fn load_or_die() -> (Db, HarvestClient) {
+    let config = credentials::load_config().unwrap_or_else(|e| {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    });
+    let db = open_db().unwrap_or_else(|| {
+        eprintln!("Error: could not open database");
+        std::process::exit(1);
+    });
+    let client = HarvestClient::new(&config);
+    (db, client)
+}
+
+fn cmd_status() {
+    let (db, _) = load_or_die();
+    match db.get_running_entry() {
+        Ok(Some(e)) => {
+            let elapsed = format_elapsed(&e.started_time);
+            println!("Running: {} > {} [{elapsed}]", e.project_code, e.task_name);
+        }
+        _ => println!("No timer running"),
+    }
+}
+
+fn cmd_today() {
+    let (db, _) = load_or_die();
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let entries = db.get_today_entries(&today).unwrap_or_default();
+
+    if entries.is_empty() {
+        println!("No entries today");
+        return;
+    }
+
+    let mut total = 0.0;
+    for e in &entries {
+        let time_range = match (&e.started_time, &e.ended_time) {
+            (Some(s), Some(end)) => {
+                format!("{}-{}", &s[..5.min(s.len())], &end[..5.min(end.len())])
+            }
+            (Some(s), None) => format!("{}-..", &s[..5.min(s.len())]),
+            _ => "     ".to_string(),
+        };
+        let running = if e.is_running { " *" } else { "" };
+        println!(
+            "  {time_range}  {:>5}  {} > {}{}",
+            format_hours(e.hours),
+            e.project_code,
+            e.task_name,
+            running
+        );
+        total += e.hours;
+    }
+    println!("  Total: {}", format_hours(total));
+}
+
+fn cmd_start(query_parts: &[String]) {
+    let (db, client) = load_or_die();
+    let query = query_parts.join(" ");
+
+    if query.is_empty() {
+        eprintln!("Usage: harvester-cli start <search query>");
+        std::process::exit(1);
+    }
+
+    let combos = db.get_recent_combos(50).unwrap_or_default();
+    let ranked = fuzzy::rank_combos(&combos, &query, 5);
+
+    if ranked.is_empty() {
+        eprintln!("No matching project/task for: {query}");
+        std::process::exit(1);
+    }
+
+    let best = &combos[ranked[0].index];
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let now = Local::now().format("%H:%M").to_string();
+
+    match client.create_time_entry(best.project_id, best.task_id, &today, Some(&now), "") {
+        Ok(entry) => {
+            let _ = db.upsert_time_entry(&entry);
+            println!("Started: {} > {}", best.project_code, best.task_name);
+        }
+        Err(e) => {
+            eprintln!("Error creating time entry: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn cmd_stop() {
+    let (db, client) = load_or_die();
+    match db.get_running_entry() {
+        Ok(Some(e)) => match client.stop_time_entry(e.id) {
+            Ok(()) => {
+                let today = Local::now().format("%Y-%m-%d").to_string();
+                let _ = client.sync_time_entries(&db, &today, &today);
+                println!("Stopped: {} > {}", e.project_code, e.task_name);
+            }
+            Err(err) => {
+                eprintln!("Error stopping timer: {err}");
+                std::process::exit(1);
+            }
+        },
+        _ => println!("No timer running"),
+    }
+}
+
+fn cmd_sync() {
+    let (db, client) = load_or_die();
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let thirty_ago = (Local::now() - chrono::Duration::days(30))
+        .format("%Y-%m-%d")
+        .to_string();
+
+    print!("Syncing projects... ");
+    match client.sync_project_assignments(&db) {
+        Ok(()) => println!("ok"),
+        Err(e) => println!("error: {e}"),
+    }
+
+    print!("Syncing time entries... ");
+    match client.sync_time_entries(&db, &thirty_ago, &today) {
+        Ok(()) => println!("ok"),
+        Err(e) => println!("error: {e}"),
+    }
+}
+
+fn cmd_setup() {
+    use std::io::{self, Write};
+
+    print!("Harvest PAT: ");
+    io::stdout().flush().unwrap();
+    let mut pat = String::new();
+    io::stdin().read_line(&mut pat).unwrap();
+    let pat = pat.trim();
+
+    print!("Harvest Account ID: ");
+    io::stdout().flush().unwrap();
+    let mut account_id = String::new();
+    io::stdin().read_line(&mut account_id).unwrap();
+    let account_id = account_id.trim();
+
+    match credentials::store_credentials(pat, account_id) {
+        Ok(()) => println!("Credentials stored in OS keychain"),
+        Err(e) => eprintln!("Error: {e}"),
+    }
+}
+
+fn open_db() -> Option<Db> {
+    let data_dir = dirs::data_dir()?;
+    let dir = data_dir.join("harvester");
+    std::fs::create_dir_all(&dir).ok()?;
+    Db::open(&dir.join("harvester.db")).ok()
+}
+
+fn format_elapsed(started: &Option<String>) -> String {
+    let started = match started {
+        Some(s) if s.len() >= 5 => s,
+        _ => return "00:00:00".to_string(),
+    };
+    let now = Local::now();
+    use chrono::Timelike;
+    let h: u32 = started[..2].parse().unwrap_or(0);
+    let m: u32 = started[3..5].parse().unwrap_or(0);
+    let start_secs = h * 3600 + m * 60;
+    let now_secs = now.hour() * 3600 + now.minute() * 60 + now.second();
+    let elapsed = now_secs.saturating_sub(start_secs);
+    format!(
+        "{:02}:{:02}:{:02}",
+        elapsed / 3600,
+        (elapsed % 3600) / 60,
+        elapsed % 60
+    )
+}
+
+fn format_hours(hours: f64) -> String {
+    let total_mins = (hours * 60.0).round() as u32;
+    format!("{}:{:02}", total_mins / 60, total_mins % 60)
+}

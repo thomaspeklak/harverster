@@ -1,0 +1,7 @@
+api-discovery/
+target/
+.zig/
+zig-out/
+.zig-cache/
+zig-pkg/
+.beads/.br_history/
