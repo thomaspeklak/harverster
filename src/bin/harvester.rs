@@ -1,6 +1,6 @@
-use chrono::{Local, Timelike};
+use chrono::Local;
 use eframe::egui;
-use egui::{pos2, vec2, Color32, FontId, Pos2, Rect, RichText, CornerRadius, Stroke, StrokeKind};
+use egui::{Color32, CornerRadius, FontId, Pos2, Rect, RichText, Stroke, StrokeKind, pos2, vec2};
 use harvester::api::HarvestClient;
 use harvester::credentials;
 use harvester::db::Db;
@@ -8,7 +8,7 @@ use harvester::fuzzy::{self, RankedResult};
 use harvester::models::{RankedCombo, TimeEntry};
 use harvester::palette::{self, Color, Palette};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const WIN_W: f32 = 620.0;
 const PAD: f32 = 16.0;
@@ -54,6 +54,7 @@ struct App {
     elapsed: String,
     sel_y: f32,
     first: bool,
+    last_sync: Instant,
 }
 
 impl App {
@@ -91,6 +92,7 @@ impl App {
 
         if let (Some(c), Some(d)) = (&api, &db) {
             log::info!("Syncing...");
+            let _ = d.clear_running_flags();
             let _ = c.sync_project_assignments(d);
             let ago = (Local::now() - chrono::Duration::days(30))
                 .format("%Y-%m-%d")
@@ -112,6 +114,7 @@ impl App {
             elapsed: "00:00:00".into(),
             sel_y: 0.0,
             first: true,
+            last_sync: Instant::now(),
         };
         app.reload();
         app
@@ -175,19 +178,22 @@ impl App {
 
     fn update_elapsed(&mut self) {
         if let Some(entry) = &self.running
-            && let Some(s) = &entry.started_time
-            && s.len() >= 5
+            && let Some(ts) = &entry.timer_started_at
+            && let Ok(started) = chrono::DateTime::parse_from_rfc3339(ts)
         {
-            let now = Local::now();
-            let h: u32 = s[..2].parse().unwrap_or(0);
-            let m: u32 = s[3..5].parse().unwrap_or(0);
-            let start = h * 3600 + m * 60;
-            let cur = now.hour() * 3600 + now.minute() * 60 + now.second();
-            let e = cur.saturating_sub(start);
-            self.elapsed = format!("{:02}:{:02}:{:02}", e / 3600, (e % 3600) / 60, e % 60);
-        } else {
-            self.elapsed = "00:00:00".into();
+            let secs = Local::now()
+                .signed_duration_since(started)
+                .num_seconds()
+                .max(0);
+            self.elapsed = format!(
+                "{:02}:{:02}:{:02}",
+                secs / 3600,
+                (secs % 3600) / 60,
+                secs % 60
+            );
+            return;
         }
+        self.elapsed = "00:00:00".into();
     }
 
     fn height(&self) -> f32 {
@@ -215,6 +221,16 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.update_elapsed();
 
+        // Re-sync today's entries every 60 seconds
+        if self.last_sync.elapsed() > Duration::from_secs(60) {
+            if let (Some(c), Some(d)) = (&self.api, &self.db) {
+                let _ = d.clear_running_flags();
+                let _ = c.sync_time_entries(d, &self.date, &self.date);
+            }
+            self.reload();
+            self.last_sync = Instant::now();
+        }
+
         // Consume nav keys before widgets see them
         let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let tab = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
@@ -226,7 +242,11 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if up && !self.filtered.is_empty() {
-            self.sel = if self.sel == 0 { self.filtered.len() - 1 } else { self.sel - 1 };
+            self.sel = if self.sel == 0 {
+                self.filtered.len() - 1
+            } else {
+                self.sel - 1
+            };
         }
         if down && !self.filtered.is_empty() {
             self.sel = (self.sel + 1) % self.filtered.len();
@@ -269,7 +289,14 @@ impl eframe::App for App {
                         draw_running(p, &pal, &r, &entry, &self.elapsed, time);
                     }
                     let sr = Rect::from_min_size(
-                        pos2(cx, cy + if self.running.is_some() { RUNNING_H + GAP } else { 0.0 }),
+                        pos2(
+                            cx,
+                            cy + if self.running.is_some() {
+                                RUNNING_H + GAP
+                            } else {
+                                0.0
+                            },
+                        ),
                         vec2(cw, SEARCH_H),
                     );
                     draw_search_bg(p, &pal, &sr, time);
@@ -356,21 +383,53 @@ impl eframe::App for App {
 fn draw_running(p: &egui::Painter, pal: &Palette, r: &Rect, e: &TimeEntry, elapsed: &str, t: f64) {
     // Background + border
     p.rect_filled(*r, CornerRadius::same(12), c32(pal.success_dim));
-    p.rect_stroke(*r, CornerRadius::same(12), Stroke::new(1.0, c32(pal.success)), StrokeKind::Outside);
+    p.rect_stroke(
+        *r,
+        CornerRadius::same(12),
+        Stroke::new(1.0, c32(pal.success)),
+        StrokeKind::Outside,
+    );
 
     // Pulsing dot
     let pulse = (t * 3.0).sin() as f32 * 0.3 + 0.7;
     let dot_c = Color32::from_rgba_unmultiplied(
-        pal.success.r, pal.success.g, pal.success.b, (255.0 * pulse) as u8,
+        pal.success.r,
+        pal.success.g,
+        pal.success.b,
+        (255.0 * pulse) as u8,
     );
     p.circle_filled(pos2(r.left() + 24.0, r.center().y), 5.0, dot_c);
 
     let cy = r.center().y;
     let a = egui::Align2::LEFT_CENTER;
-    let pr = p.text(pos2(r.left() + 40.0, cy), a, &e.project_code, FontId::proportional(16.0), c32(pal.success));
-    p.text(pos2(pr.right() + 10.0, cy), a, "\u{2022}", FontId::proportional(10.0), c32(pal.fg_dim));
-    p.text(pos2(pr.right() + 22.0, cy), a, &e.task_name, FontId::proportional(16.0), c32(pal.fg_primary));
-    p.text(pos2(r.right() - 16.0, cy), egui::Align2::RIGHT_CENTER, elapsed, FontId::proportional(17.0), c32(pal.fg_bright));
+    let pr = p.text(
+        pos2(r.left() + 40.0, cy),
+        a,
+        &e.project_code,
+        FontId::proportional(16.0),
+        c32(pal.success),
+    );
+    p.text(
+        pos2(pr.right() + 10.0, cy),
+        a,
+        "\u{2022}",
+        FontId::proportional(10.0),
+        c32(pal.fg_dim),
+    );
+    p.text(
+        pos2(pr.right() + 22.0, cy),
+        a,
+        &e.task_name,
+        FontId::proportional(16.0),
+        c32(pal.fg_primary),
+    );
+    p.text(
+        pos2(r.right() - 16.0, cy),
+        egui::Align2::RIGHT_CENTER,
+        elapsed,
+        FontId::proportional(17.0),
+        c32(pal.fg_bright),
+    );
 }
 
 fn draw_search_bg(p: &egui::Painter, pal: &Palette, r: &Rect, t: f64) {
@@ -380,32 +439,81 @@ fn draw_search_bg(p: &egui::Painter, pal: &Palette, r: &Rect, t: f64) {
 
     draw_glow(p, r, c32(pal.accent), 0.12);
     p.rect_filled(*r, CornerRadius::same(12), c32(pal.bg_input));
-    p.rect_stroke(*r, CornerRadius::same(12), Stroke::new(2.0, border_c), StrokeKind::Outside);
+    p.rect_stroke(
+        *r,
+        CornerRadius::same(12),
+        Stroke::new(2.0, border_c),
+        StrokeKind::Outside,
+    );
 }
 
 fn draw_row(
-    p: &egui::Painter, pal: &Palette, r: &Rect, combo: &RankedCombo,
-    idx: usize, sel: bool,
+    p: &egui::Painter,
+    pal: &Palette,
+    r: &Rect,
+    combo: &RankedCombo,
+    idx: usize,
+    sel: bool,
 ) {
-    let proj_c = if sel { c32(pal.fg_bright) } else { c32(pal.fg_primary) };
-    let task_c = if sel { c32(pal.fg_primary) } else { c32(pal.fg_secondary) };
-    let sep_c = if sel { c32(pal.accent) } else { c32(pal.fg_dim) };
+    let proj_c = if sel {
+        c32(pal.fg_bright)
+    } else {
+        c32(pal.fg_primary)
+    };
+    let task_c = if sel {
+        c32(pal.fg_primary)
+    } else {
+        c32(pal.fg_secondary)
+    };
+    let sep_c = if sel {
+        c32(pal.accent)
+    } else {
+        c32(pal.fg_dim)
+    };
     let cy = r.center().y;
 
     let a = egui::Align2::LEFT_CENTER;
     let badge_r = Rect::from_center_size(pos2(r.left() + 22.0, cy), vec2(26.0, 26.0));
     p.rect_filled(badge_r, CornerRadius::same(7), c32(pal.badge_bg));
-    p.text(badge_r.center(), egui::Align2::CENTER_CENTER,
-        format!("{}", idx + 1), FontId::proportional(13.0), c32(pal.badge_fg));
-    let pr = p.text(pos2(r.left() + 44.0, cy), a, &combo.project_code, FontId::proportional(16.0), proj_c);
-    let sr = p.text(pos2(pr.right() + 8.0, cy), a, "\u{203A}", FontId::proportional(18.0), sep_c);
-    p.text(pos2(sr.right() + 8.0, cy), a, &combo.task_name, FontId::proportional(16.0), task_c);
-    p.text(pos2(r.right() - 12.0, cy), egui::Align2::RIGHT_CENTER,
-        &combo.client_name, FontId::proportional(13.0), c32(pal.fg_dim));
+    p.text(
+        badge_r.center(),
+        egui::Align2::CENTER_CENTER,
+        format!("{}", idx + 1),
+        FontId::proportional(13.0),
+        c32(pal.badge_fg),
+    );
+    let pr = p.text(
+        pos2(r.left() + 44.0, cy),
+        a,
+        &combo.project_code,
+        FontId::proportional(16.0),
+        proj_c,
+    );
+    let sr = p.text(
+        pos2(pr.right() + 8.0, cy),
+        a,
+        "\u{203A}",
+        FontId::proportional(18.0),
+        sep_c,
+    );
+    p.text(
+        pos2(sr.right() + 8.0, cy),
+        a,
+        &combo.task_name,
+        FontId::proportional(16.0),
+        task_c,
+    );
+    p.text(
+        pos2(r.right() - 12.0, cy),
+        egui::Align2::RIGHT_CENTER,
+        &combo.client_name,
+        FontId::proportional(13.0),
+        c32(pal.fg_dim),
+    );
 }
 
 fn draw_today(p: &egui::Painter, pal: &Palette, start: Pos2, w: f32, entries: &[TimeEntry]) {
-    let total: f64 = entries.iter().map(|e| e.hours).sum();
+    let total: f64 = entries.iter().map(live_hours).sum();
 
     // Separator
     p.line_segment(
@@ -414,30 +522,70 @@ fn draw_today(p: &egui::Painter, pal: &Palette, start: Pos2, w: f32, entries: &[
     );
 
     let hy = start.y + 14.0;
-    p.text(pos2(start.x + 6.0, hy), egui::Align2::LEFT_CENTER,
-        "TODAY", FontId::proportional(12.0), c32(pal.fg_dim));
-    p.text(pos2(start.x + w - 6.0, hy), egui::Align2::RIGHT_CENTER,
-        fmt_hours(total), FontId::proportional(13.0), c32(pal.fg_secondary));
+    p.text(
+        pos2(start.x + 6.0, hy),
+        egui::Align2::LEFT_CENTER,
+        "TODAY",
+        FontId::proportional(12.0),
+        c32(pal.fg_dim),
+    );
+    p.text(
+        pos2(start.x + w - 6.0, hy),
+        egui::Align2::RIGHT_CENTER,
+        fmt_hours(total),
+        FontId::proportional(13.0),
+        c32(pal.fg_secondary),
+    );
 
     for (i, e) in entries.iter().enumerate() {
         let cy = start.y + 30.0 + i as f32 * TODAY_ROW_H + TODAY_ROW_H / 2.0;
+        let hours = live_hours(e);
         let tr = match (&e.started_time, &e.ended_time) {
             (Some(s), Some(end)) => {
                 format!("{}-{}", &s[..5.min(s.len())], &end[..5.min(end.len())])
             }
-            (Some(s), None) => s[..5.min(s.len())].to_string(),
+            (Some(s), None) if !e.is_running && hours > 0.0 => {
+                let end = end_from_start(s, hours);
+                format!("{}-{}", &s[..5.min(s.len())], end)
+            }
+            (Some(s), None) => format!("{}-..", &s[..5.min(s.len())]),
             _ => String::new(),
         };
-        p.text(pos2(start.x + 6.0, cy), egui::Align2::LEFT_CENTER,
-            &tr, FontId::proportional(14.0), c32(pal.fg_dim));
-        let pr = p.text(pos2(start.x + 100.0, cy), egui::Align2::LEFT_CENTER,
-            &e.project_code, FontId::proportional(14.0), c32(pal.fg_primary));
-        p.text(pos2(pr.right() + 8.0, cy), egui::Align2::LEFT_CENTER,
-            "\u{2022}", FontId::proportional(9.0), c32(pal.fg_dim));
-        p.text(pos2(pr.right() + 18.0, cy), egui::Align2::LEFT_CENTER,
-            &e.task_name, FontId::proportional(14.0), c32(pal.fg_secondary));
-        p.text(pos2(start.x + w - 6.0, cy), egui::Align2::RIGHT_CENTER,
-            fmt_hours(e.hours), FontId::proportional(14.0), c32(pal.fg_dim));
+        p.text(
+            pos2(start.x + 6.0, cy),
+            egui::Align2::LEFT_CENTER,
+            &tr,
+            FontId::proportional(14.0),
+            c32(pal.fg_dim),
+        );
+        let pr = p.text(
+            pos2(start.x + 100.0, cy),
+            egui::Align2::LEFT_CENTER,
+            &e.project_code,
+            FontId::proportional(14.0),
+            c32(pal.fg_primary),
+        );
+        p.text(
+            pos2(pr.right() + 8.0, cy),
+            egui::Align2::LEFT_CENTER,
+            "\u{2022}",
+            FontId::proportional(9.0),
+            c32(pal.fg_dim),
+        );
+        p.text(
+            pos2(pr.right() + 18.0, cy),
+            egui::Align2::LEFT_CENTER,
+            &e.task_name,
+            FontId::proportional(14.0),
+            c32(pal.fg_secondary),
+        );
+        p.text(
+            pos2(start.x + w - 6.0, cy),
+            egui::Align2::RIGHT_CENTER,
+            fmt_hours(hours),
+            FontId::proportional(14.0),
+            c32(pal.fg_dim),
+        );
     }
 }
 
@@ -461,6 +609,32 @@ fn open_db() -> Option<Db> {
     let dir = dirs::data_dir()?.join("harvester");
     std::fs::create_dir_all(&dir).ok()?;
     Db::open(&dir.join("harvester.db")).ok()
+}
+
+fn live_hours(e: &TimeEntry) -> f64 {
+    if e.is_running
+        && let Some(ts) = &e.timer_started_at
+        && let Ok(started) = chrono::DateTime::parse_from_rfc3339(ts)
+    {
+        let secs = Local::now()
+            .signed_duration_since(started)
+            .num_seconds()
+            .max(0);
+        return secs as f64 / 3600.0;
+    }
+    e.hours
+}
+
+fn end_from_start(started: &str, hours: f64) -> String {
+    let s = &started[..5.min(started.len())];
+    let parts: Vec<&str> = s.split(':').collect();
+    if parts.len() >= 2
+        && let (Ok(h), Ok(m)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>())
+    {
+        let total_mins = h * 60 + m + (hours * 60.0).round() as u32;
+        return format!("{:02}:{:02}", (total_mins / 60) % 24, total_mins % 60);
+    }
+    s.to_string()
 }
 
 fn fmt_hours(hours: f64) -> String {

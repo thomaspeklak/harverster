@@ -83,9 +83,10 @@ fn store_secret(key: &str, value: &str) -> Result<(), CredError> {
             .spawn()
             .and_then(|mut child| {
                 use std::io::Write;
-                if let Some(ref mut stdin) = child.stdin {
+                if let Some(mut stdin) = child.stdin.take() {
                     stdin.write_all(value.as_bytes())?;
                 }
+                // stdin dropped here → pipe closed → child gets EOF
                 child.wait()
             })
             .map_err(|e| CredError::SecretTool(e.to_string()))?;

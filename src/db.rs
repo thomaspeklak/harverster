@@ -211,6 +211,14 @@ impl Db {
         }
     }
 
+    pub fn clear_running_flags(&self) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE time_entries SET is_running = 0 WHERE is_running = 1",
+            [],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_time_entry(&self, id: i64) -> Result<(), DbError> {
         self.conn
             .execute("DELETE FROM time_entries WHERE id = ?1", params![id])?;
