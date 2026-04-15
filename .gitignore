@@ -5,3 +5,6 @@ zig-out/
 .zig-cache/
 zig-pkg/
 .beads/.br_history/
+
+# bv (beads viewer) local config and caches
+.bv/
