@@ -108,7 +108,7 @@ fn cmd_start(query_parts: &[String]) {
         std::process::exit(1);
     }
 
-    let combos = db.get_recent_combos(50).unwrap_or_default();
+    let combos = db.get_all_combos().unwrap_or_default();
     let ranked = fuzzy::rank_combos(&combos, &query, 5);
 
     if ranked.is_empty() {

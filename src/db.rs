@@ -174,13 +174,25 @@ impl Db {
         Ok(())
     }
 
-    pub fn get_recent_combos(&self, limit: u32) -> Result<Vec<RankedCombo>, DbError> {
+    pub fn get_all_combos(&self) -> Result<Vec<RankedCombo>, DbError> {
+        // History-based combos first (ranked by recency/frequency),
+        // then never-used active assignments at the bottom.
         let mut stmt = self.conn.prepare(
             "SELECT project_id, task_id, project_code, project_name, client_name,
                     task_name, is_billable, use_count, last_used
-             FROM recent_combos LIMIT ?1",
+             FROM recent_combos
+             UNION ALL
+             SELECT p.id, t.id, p.code, p.name, p.client_name,
+                    t.name, p.is_billable, 0, ''
+             FROM projects p
+             JOIN tasks t ON t.project_id = p.id
+             WHERE p.is_active = 1 AND t.is_active = 1
+               AND NOT EXISTS (
+                   SELECT 1 FROM time_entries te
+                   WHERE te.project_id = p.id AND te.task_id = t.id
+               )",
         )?;
-        let rows = stmt.query_map(params![limit], |row| {
+        let rows = stmt.query_map([], |row| {
             Ok(RankedCombo {
                 project_id: row.get(0)?,
                 task_id: row.get(1)?,
@@ -397,7 +409,7 @@ mod tests {
             .unwrap();
         }
 
-        let combos = db.get_recent_combos(10).unwrap();
+        let combos = db.get_all_combos().unwrap();
         assert_eq!(combos.len(), 2);
         assert_eq!(combos[0].project_code, "B");
         assert_eq!(combos[0].use_count, 3);
@@ -481,7 +493,7 @@ mod tests {
         .unwrap();
 
         // Both visible initially
-        assert_eq!(db.get_recent_combos(10).unwrap().len(), 2);
+        assert_eq!(db.get_all_combos().unwrap().len(), 2);
 
         // Simulate assignment sync: deactivate all, then only re-activate project 1
         db.deactivate_all_assignments().unwrap();
@@ -505,7 +517,7 @@ mod tests {
         .unwrap();
 
         // Only project A remains
-        let combos = db.get_recent_combos(10).unwrap();
+        let combos = db.get_all_combos().unwrap();
         assert_eq!(combos.len(), 1);
         assert_eq!(combos[0].project_code, "A");
     }

@@ -120,7 +120,7 @@ impl App {
 
     fn reload(&mut self) {
         if let Some(db) = &self.db {
-            self.combos = db.get_recent_combos(50).unwrap_or_default();
+            self.combos = db.get_all_combos().unwrap_or_default();
             self.today = db.get_today_entries(&self.date).unwrap_or_default();
             self.running = db.get_running_entry().unwrap_or(None);
         }
