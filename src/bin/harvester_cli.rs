@@ -3,8 +3,10 @@ use harvester::api::HarvestClient;
 use harvester::credentials;
 use harvester::db::Db;
 use harvester::fuzzy;
+use harvester::models::TimeEntry;
 use harvester::user_config::{self, InitConfigStatus};
 use std::env;
+use std::process::Command;
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("harvester=info"))
@@ -17,6 +19,7 @@ fn main() {
         "today" => cmd_today(),
         "start" => cmd_start(&args[2..]),
         "stop" => cmd_stop(),
+        "resume-last" => cmd_resume_last(),
         "sync" => cmd_sync(),
         "setup" => cmd_setup(),
         "config" => cmd_config(&args[2..]),
@@ -31,13 +34,14 @@ fn print_help() {
 Usage: harvester-cli <command> [args]
 
 Commands:
-  status    Show running timer
-  today     Show today's entries
-  start     Start a timer (fuzzy match: harvester-cli start <query>)
-  stop      Stop the running timer
-  sync      Sync projects and time entries from Harvest
-  setup     Store credentials in OS keychain
-  config    Manage user config (subcommands: init, path)"
+  status       Show running timer
+  today        Show today's entries
+  start        Start a timer (fuzzy match: harvester-cli start <query>)
+  stop         Stop the running timer
+  resume-last  Resume last task (or previous if one is running)
+  sync         Sync projects and time entries from Harvest
+  setup        Store credentials in OS keychain
+  config       Manage user config (subcommands: init, path)"
     );
 }
 
@@ -180,6 +184,35 @@ fn cmd_start(query_parts: &[String]) {
     }
 }
 
+fn cmd_resume_last() {
+    let (db, client) = load_or_die();
+    let running_id = db.get_running_entry().ok().flatten().map(|e| e.id);
+    let recent = db.get_recent_entries(20).unwrap_or_default();
+    let Some(target) = select_resume_target(recent, running_id) else {
+        if running_id.is_some() {
+            eprintln!("No previous task found before the running timer");
+        } else {
+            eprintln!("No previous task to resume. Start or sync an entry first.");
+        }
+        std::process::exit(1);
+    };
+
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let now = Local::now().format("%H:%M").to_string();
+
+    match client.create_time_entry(target.project_id, target.task_id, &today, Some(&now), "") {
+        Ok(entry) => {
+            let _ = db.upsert_time_entry(&entry);
+            notify_previous_task(&target);
+            println!("Resumed: {}", format_task_label(&target));
+        }
+        Err(err) => {
+            eprintln!("Error resuming previous task: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn cmd_stop() {
     let (db, client) = load_or_die();
     match db.get_running_entry() {
@@ -278,6 +311,46 @@ fn live_hours(e: &harvester::models::TimeEntry) -> f64 {
     e.hours
 }
 
+fn select_resume_target(
+    recent_entries: Vec<TimeEntry>,
+    running_id: Option<i64>,
+) -> Option<TimeEntry> {
+    match running_id {
+        Some(id) => recent_entries.into_iter().find(|entry| entry.id != id),
+        None => recent_entries.into_iter().next(),
+    }
+}
+
+fn notify_previous_task(entry: &TimeEntry) {
+    let label = format_task_label(entry);
+    let body = format!("Previous task: {label}");
+
+    if cfg!(target_os = "linux") {
+        let _ = Command::new("notify-send")
+            .arg("Harvester")
+            .arg(&body)
+            .status();
+    } else if cfg!(target_os = "macos") {
+        let script = format!(
+            "display notification \"{}\" with title \"Harvester\"",
+            escape_applescript(&body),
+        );
+        let _ = Command::new("osascript").args(["-e", &script]).status();
+    }
+}
+
+fn escape_applescript(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn format_task_label(entry: &TimeEntry) -> String {
+    if entry.project_code.trim().is_empty() {
+        format!("{} > {}", entry.project_name, entry.task_name)
+    } else {
+        format!("{} > {}", entry.project_code, entry.task_name)
+    }
+}
+
 fn end_from_start(started: &str, hours: f64) -> String {
     let s = &started[..5.min(started.len())];
     let parts: Vec<&str> = s.split(':').collect();
@@ -312,4 +385,48 @@ fn format_elapsed(timer_started_at: &Option<String>) -> String {
 fn format_hours(hours: f64) -> String {
     let total_mins = (hours * 60.0).round() as u32;
     format!("{}:{:02}", total_mins / 60, total_mins % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_entry(id: i64, project_code: &str, task_name: &str) -> TimeEntry {
+        TimeEntry {
+            id,
+            project_id: 1,
+            task_id: 1,
+            spent_date: "2026-04-15".into(),
+            started_time: Some("09:00".into()),
+            ended_time: Some("10:00".into()),
+            hours: 1.0,
+            notes: String::new(),
+            is_running: false,
+            timer_started_at: None,
+            project_code: project_code.into(),
+            project_name: "Project".into(),
+            client_name: "Client".into(),
+            task_name: task_name.into(),
+        }
+    }
+
+    #[test]
+    fn resume_last_uses_last_entry_when_nothing_running() {
+        let recent = vec![
+            make_entry(5, "ACME", "Build"),
+            make_entry(4, "BETA", "Review"),
+        ];
+        let chosen = select_resume_target(recent, None).unwrap();
+        assert_eq!(chosen.id, 5);
+    }
+
+    #[test]
+    fn resume_last_uses_entry_before_running_one() {
+        let recent = vec![
+            make_entry(5, "ACME", "Build"),
+            make_entry(4, "BETA", "Review"),
+        ];
+        let chosen = select_resume_target(recent, Some(5)).unwrap();
+        assert_eq!(chosen.id, 4);
+    }
 }

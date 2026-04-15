@@ -236,6 +236,21 @@ impl Db {
         }
     }
 
+    pub fn get_recent_entries(&self, limit: usize) -> Result<Vec<TimeEntry>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, project_id, task_id, spent_date, started_time, ended_time,
+                    hours, notes, is_running, timer_started_at,
+                    project_code, project_name, client_name, task_name
+             FROM time_entries
+             ORDER BY spent_date DESC,
+                      COALESCE(started_time, '') DESC,
+                      id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], row_to_time_entry)?;
+        Ok(rows.collect::<SqlResult<Vec<_>>>()?)
+    }
+
     pub fn deactivate_all_assignments(&self) -> Result<(), DbError> {
         self.conn.execute("UPDATE projects SET is_active = 0", [])?;
         self.conn.execute("UPDATE tasks SET is_active = 0", [])?;
@@ -413,6 +428,73 @@ mod tests {
         assert_eq!(combos.len(), 2);
         assert_eq!(combos[0].project_code, "B");
         assert_eq!(combos[0].use_count, 3);
+    }
+
+    #[test]
+    fn recent_entries_return_latest_first() {
+        let db = Db::open_memory().unwrap();
+        db.upsert_project(&Project {
+            id: 1,
+            client_id: 100,
+            client_name: "Acme".into(),
+            name: "Alpha".into(),
+            code: "A".into(),
+            is_active: true,
+            is_billable: true,
+        })
+        .unwrap();
+        db.upsert_task(&Task {
+            id: 10,
+            project_id: 1,
+            name: "Dev".into(),
+            is_billable: true,
+            is_active: true,
+        })
+        .unwrap();
+
+        let base = TimeEntry {
+            id: 0,
+            project_id: 1,
+            task_id: 10,
+            spent_date: String::new(),
+            started_time: Some("09:00".into()),
+            ended_time: Some("10:00".into()),
+            hours: 1.0,
+            notes: String::new(),
+            is_running: false,
+            timer_started_at: None,
+            project_code: "A".into(),
+            project_name: "Alpha".into(),
+            client_name: "Acme".into(),
+            task_name: "Dev".into(),
+        };
+
+        db.upsert_time_entry(&TimeEntry {
+            id: 1,
+            spent_date: "2026-04-10".into(),
+            started_time: Some("08:00".into()),
+            ..base.clone()
+        })
+        .unwrap();
+        db.upsert_time_entry(&TimeEntry {
+            id: 2,
+            spent_date: "2026-04-11".into(),
+            started_time: Some("09:15".into()),
+            ..base.clone()
+        })
+        .unwrap();
+        db.upsert_time_entry(&TimeEntry {
+            id: 3,
+            spent_date: "2026-04-11".into(),
+            started_time: Some("15:30".into()),
+            ..base.clone()
+        })
+        .unwrap();
+
+        let recent = db.get_recent_entries(2).unwrap();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].id, 3);
+        assert_eq!(recent[1].id, 2);
     }
 
     #[test]
