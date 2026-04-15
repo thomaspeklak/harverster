@@ -8,6 +8,7 @@ use harvester::fuzzy::{self, RankedResult};
 use harvester::models::{RankedCombo, TimeEntry};
 use harvester::palette::{self, Color, Palette};
 use std::sync::Arc;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const WIN_W: f32 = 620.0;
@@ -43,6 +44,7 @@ fn main() -> eframe::Result {
 struct App {
     db: Option<Db>,
     api: Option<HarvestClient>,
+    config: Option<harvester::models::Config>,
     pal: Palette,
     combos: Vec<RankedCombo>,
     filtered: Vec<RankedResult>,
@@ -55,6 +57,7 @@ struct App {
     sel_y: f32,
     first: bool,
     last_sync: Instant,
+    sync_rx: Option<mpsc::Receiver<()>>,
 }
 
 impl App {
@@ -90,19 +93,10 @@ impl App {
         let db = open_db();
         let api = config.as_ref().map(HarvestClient::new);
 
-        if let (Some(c), Some(d)) = (&api, &db) {
-            log::info!("Syncing...");
-            let _ = d.clear_running_flags();
-            let _ = c.sync_project_assignments(d);
-            let ago = (Local::now() - chrono::Duration::days(30))
-                .format("%Y-%m-%d")
-                .to_string();
-            let _ = c.sync_time_entries(d, &ago, &date);
-        }
-
         let mut app = Self {
             db,
             api,
+            config,
             pal,
             combos: vec![],
             filtered: vec![],
@@ -115,8 +109,12 @@ impl App {
             sel_y: 0.0,
             first: true,
             last_sync: Instant::now(),
+            sync_rx: None,
         };
+        // Load cached data from DB immediately — window appears fast
         app.reload();
+        // Sync from Harvest API in background
+        app.spawn_sync(true);
         app
     }
 
@@ -127,6 +125,34 @@ impl App {
             self.running = db.get_running_entry().unwrap_or(None);
         }
         self.rerank();
+    }
+
+    fn spawn_sync(&mut self, full: bool) {
+        if self.sync_rx.is_some() {
+            return; // sync already in flight
+        }
+        let Some(cfg) = self.config.clone() else {
+            return;
+        };
+        let date = self.date.clone();
+        let (tx, rx) = mpsc::channel();
+        self.sync_rx = Some(rx);
+        std::thread::spawn(move || {
+            let client = HarvestClient::new(&cfg);
+            if let Some(db) = open_db() {
+                let _ = db.clear_running_flags();
+                if full {
+                    let _ = client.sync_project_assignments(&db);
+                    let ago = (Local::now() - chrono::Duration::days(30))
+                        .format("%Y-%m-%d")
+                        .to_string();
+                    let _ = client.sync_time_entries(&db, &ago, &date);
+                } else {
+                    let _ = client.sync_time_entries(&db, &date, &date);
+                }
+            }
+            let _ = tx.send(());
+        });
     }
 
     fn rerank(&mut self) {
@@ -150,6 +176,7 @@ impl App {
             match c.create_time_entry(pid, tid, &self.date, Some(&now), "") {
                 Ok(entry) => {
                     log::info!("Started (id={})", entry.id);
+                    let _ = d.clear_running_flags();
                     let _ = d.upsert_time_entry(&entry);
                 }
                 Err(e) => log::error!("Failed: {e}"),
@@ -157,6 +184,7 @@ impl App {
         }
         self.search.clear();
         self.reload();
+        self.spawn_sync(false);
     }
 
     fn stop_timer(&mut self) {
@@ -170,10 +198,11 @@ impl App {
         {
             log::error!("Stop failed: {e}");
         }
-        if let (Some(c), Some(d)) = (&self.api, &self.db) {
-            let _ = c.sync_time_entries(d, &self.date, &self.date);
+        if let Some(d) = &self.db {
+            let _ = d.clear_running_flags();
         }
         self.reload();
+        self.spawn_sync(false);
     }
 
     fn update_elapsed(&mut self) {
@@ -221,18 +250,24 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.update_elapsed();
 
-        // Re-sync today's entries every 60 seconds
-        if self.last_sync.elapsed() > Duration::from_secs(60) {
-            if let (Some(c), Some(d)) = (&self.api, &self.db) {
-                let _ = d.clear_running_flags();
-                let _ = c.sync_time_entries(d, &self.date, &self.date);
-            }
+        // Check if background sync finished
+        if let Some(rx) = &self.sync_rx
+            && rx.try_recv().is_ok()
+        {
+            self.sync_rx = None;
             self.reload();
             self.last_sync = Instant::now();
         }
 
+        // Re-sync today's entries every 60 seconds (non-blocking)
+        if self.last_sync.elapsed() > Duration::from_secs(60) {
+            self.spawn_sync(false);
+        }
+
         // Consume nav keys before widgets see them
         let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let shift_enter =
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter));
         let tab = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
         let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let up = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
@@ -251,7 +286,10 @@ impl eframe::App for App {
         if down && !self.filtered.is_empty() {
             self.sel = (self.sel + 1) % self.filtered.len();
         }
-        if enter {
+        if shift_enter {
+            self.start_timer();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if enter {
             self.start_timer();
         }
         if tab {

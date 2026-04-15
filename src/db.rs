@@ -29,11 +29,21 @@ impl Db {
     }
 
     fn migrate(&mut self) -> Result<(), DbError> {
-        self.conn.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             PRAGMA foreign_keys=ON;
+        self.conn
+            .execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
 
-             CREATE TABLE IF NOT EXISTS projects (
+        // v1: tasks need composite PK (project_id, id) since Harvest
+        // reuses task IDs across projects.
+        let version: i32 = self
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version < 1 {
+            self.conn
+                .execute_batch("DROP TABLE IF EXISTS tasks; PRAGMA user_version = 1;")?;
+        }
+
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS projects (
                  id INTEGER PRIMARY KEY,
                  client_id INTEGER NOT NULL,
                  client_name TEXT NOT NULL,
@@ -44,12 +54,12 @@ impl Db {
              );
 
              CREATE TABLE IF NOT EXISTS tasks (
-                 id INTEGER PRIMARY KEY,
+                 id INTEGER NOT NULL,
                  project_id INTEGER NOT NULL REFERENCES projects(id),
                  name TEXT NOT NULL,
                  is_billable INTEGER NOT NULL DEFAULT 1,
                  is_active INTEGER NOT NULL DEFAULT 1,
-                 UNIQUE(project_id, id)
+                 PRIMARY KEY(project_id, id)
              );
 
              CREATE TABLE IF NOT EXISTS time_entries (
@@ -120,7 +130,7 @@ impl Db {
         self.conn.execute(
             "INSERT INTO tasks (id, project_id, name, is_billable, is_active)
              VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET
+             ON CONFLICT(project_id, id) DO UPDATE SET
                  name=excluded.name, is_billable=excluded.is_billable,
                  is_active=excluded.is_active",
             params![t.id, t.project_id, t.name, t.is_billable, t.is_active],
@@ -192,7 +202,8 @@ impl Db {
                     hours, notes, is_running, timer_started_at,
                     project_code, project_name, client_name, task_name
              FROM time_entries WHERE spent_date = ?1
-             ORDER BY started_time IS NULL, started_time ASC",
+             ORDER BY started_time IS NULL,
+                    printf('%05s', started_time) ASC",
         )?;
         let rows = stmt.query_map(params![date], row_to_time_entry)?;
         Ok(rows.collect::<SqlResult<Vec<_>>>()?)
@@ -214,8 +225,7 @@ impl Db {
     }
 
     pub fn deactivate_all_assignments(&self) -> Result<(), DbError> {
-        self.conn
-            .execute("UPDATE projects SET is_active = 0", [])?;
+        self.conn.execute("UPDATE projects SET is_active = 0", [])?;
         self.conn.execute("UPDATE tasks SET is_active = 0", [])?;
         Ok(())
     }
@@ -450,15 +460,25 @@ mod tests {
             task_name: "Dev".into(),
         };
         db.upsert_time_entry(&TimeEntry {
-            id: 1, project_id: 1, task_id: 10,
-            project_code: "A".into(), project_name: "Alpha".into(),
-            client_name: "Acme".into(), ..base.clone()
-        }).unwrap();
+            id: 1,
+            project_id: 1,
+            task_id: 10,
+            project_code: "A".into(),
+            project_name: "Alpha".into(),
+            client_name: "Acme".into(),
+            ..base.clone()
+        })
+        .unwrap();
         db.upsert_time_entry(&TimeEntry {
-            id: 2, project_id: 2, task_id: 20,
-            project_code: "G".into(), project_name: "Removed".into(),
-            client_name: "Gone".into(), ..base.clone()
-        }).unwrap();
+            id: 2,
+            project_id: 2,
+            task_id: 20,
+            project_code: "G".into(),
+            project_name: "Removed".into(),
+            client_name: "Gone".into(),
+            ..base.clone()
+        })
+        .unwrap();
 
         // Both visible initially
         assert_eq!(db.get_recent_combos(10).unwrap().len(), 2);
@@ -466,14 +486,23 @@ mod tests {
         // Simulate assignment sync: deactivate all, then only re-activate project 1
         db.deactivate_all_assignments().unwrap();
         db.upsert_project(&Project {
-            id: 1, client_id: 100, client_name: "Acme".into(),
-            name: "Alpha".into(), code: "A".into(),
-            is_active: true, is_billable: true,
-        }).unwrap();
+            id: 1,
+            client_id: 100,
+            client_name: "Acme".into(),
+            name: "Alpha".into(),
+            code: "A".into(),
+            is_active: true,
+            is_billable: true,
+        })
+        .unwrap();
         db.upsert_task(&Task {
-            id: 10, project_id: 1, name: "Dev".into(),
-            is_billable: true, is_active: true,
-        }).unwrap();
+            id: 10,
+            project_id: 1,
+            name: "Dev".into(),
+            is_billable: true,
+            is_active: true,
+        })
+        .unwrap();
 
         // Only project A remains
         let combos = db.get_recent_combos(10).unwrap();
