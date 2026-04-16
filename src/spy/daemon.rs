@@ -15,10 +15,36 @@ use crate::spy::types::{
     STATE_LAST_MISMATCH, STATE_LAST_NOTIFY_AT, STATE_RUNTIME,
 };
 use crate::spy::{SpyError, SpyResult};
-use crate::user_config::{self, SpyNotificationMode};
+use crate::user_config::{self, SpyNotificationMode, SpySettings};
 use chrono::{DateTime, Local, Utc};
 use serde_json::json;
 use std::time::{Duration, Instant};
+
+const SPY_EVENT_RETENTION_HOURS: u64 = 48;
+
+struct DaemonState {
+    last_context_key: Option<String>,
+    stable_since: Option<DateTime<Utc>>,
+    sticky_ticket: Option<String>,
+    sticky_until: Option<DateTime<Utc>>,
+    last_sync: Instant,
+    sync_interval: Duration,
+    prune_counter: u32,
+}
+
+impl DaemonState {
+    fn new(sync_seconds: u64) -> Self {
+        Self {
+            last_context_key: None,
+            stable_since: None,
+            sticky_ticket: None,
+            sticky_until: None,
+            last_sync: Instant::now() - Duration::from_secs(sync_seconds),
+            sync_interval: Duration::from_secs(sync_seconds),
+            prune_counter: 0,
+        }
+    }
+}
 
 pub fn run_daemon() -> SpyResult<()> {
     let (spy_cfg, hints) = user_config::load_spy_settings()?;
@@ -32,141 +58,162 @@ pub fn run_daemon() -> SpyResult<()> {
         .ok()
         .map(|cfg| HarvestClient::new(&cfg));
 
-    let mut last_context_key: Option<String> = None;
-    let mut stable_since: Option<DateTime<Utc>> = None;
-    let mut sticky_ticket: Option<String> = None;
-    let mut sticky_until: Option<DateTime<Utc>> = None;
-    let mut last_sync = Instant::now() - Duration::from_secs(spy_cfg.sync_seconds);
-
+    let mut state = DaemonState::new(spy_cfg.sync_seconds);
     loop {
-        let now = Utc::now();
-
-        let mut paused_until = pause::paused_until(&db)?;
-        if paused_until.is_some_and(|until| until <= now) {
-            pause::resume(&db)?;
-            paused_until = None;
-        }
-        let paused = paused_until.is_some_and(|until| until > now);
-
-        if let Some(client) = &api
-            && last_sync.elapsed() >= Duration::from_secs(spy_cfg.sync_seconds)
-        {
-            sync_today(client, &db);
-            last_sync = Instant::now();
-        }
-
-        let sample = collect_sample(now);
-        if last_context_key.as_deref() != Some(sample.context_key.as_str()) {
-            last_context_key = Some(sample.context_key.clone());
-            stable_since = Some(now);
-            let payload = serde_json::to_string(&json!({
-                "at": now.to_rfc3339(),
-                "context_key": sample.context_key,
-                "app_class": sample.focus.app_class,
-                "app_title": sample.focus.app_title,
-            }))
-            .unwrap_or_else(|_| "{}".to_string());
-            let _ = db.log_spy_event("context_changed", &payload);
-        }
-
-        let stable_for_seconds = stable_since
-            .map(|start| now.signed_duration_since(start).num_seconds())
-            .unwrap_or(0);
-
-        let learned_ticket = db
-            .best_ticket_for_pattern(&sample.context_key)
-            .ok()
-            .flatten();
-        let mut inference = inference::infer_ticket(
-            &sample,
-            now,
-            sticky_ticket.as_deref(),
-            sticky_until,
-            learned_ticket.as_deref(),
-            spy_cfg.sticky_minutes as i64,
-        );
-
-        if let Some(ticket) = inference.ticket_key.clone() {
-            if inference.source.starts_with("direct") {
-                let _ = db.record_spy_pattern(&sample.context_key, &ticket);
-            }
-
-            sticky_ticket = Some(ticket.clone());
-            sticky_until = inference
-                .sticky_until
-                .as_deref()
-                .and_then(parse_rfc3339_utc);
-
-            if let Some(info) = linear::enrich_ticket_with_linear(
-                &db,
-                &ticket,
-                spy_cfg.linear_cache_ttl_hours as i64,
-            ) {
-                if info.project_name.is_some() {
-                    inference.linear_project = info.project_name;
-                }
-                if info.title.is_some() {
-                    inference.linear_title = info.title;
-                }
-            }
-        } else if sticky_until.is_some_and(|until| until <= now) {
-            sticky_ticket = None;
-            sticky_until = None;
-        }
-
-        let running = db.get_running_entry().ok().flatten();
-        let ignored = is_ignored_app(&sample.focus, &hints.ignored_apps);
-
-        let mismatch = if paused || ignored {
-            None
-        } else {
-            build_mismatch_report(
-                &db,
-                &inference,
-                &sample.context_key,
-                running.as_ref(),
-                stable_for_seconds,
-                now,
-                spy_cfg.stable_seconds as i64,
-                &hints.linear_project_map,
-            )
-        };
-
-        let snapshot = RuntimeSnapshot {
-            observed_at: now.to_rfc3339(),
-            paused_until: paused_until.map(|ts| ts.to_rfc3339()),
-            stable_since: stable_since.map(|ts| ts.to_rfc3339()),
-            stable_for_seconds,
-            sample: sample.clone(),
-            inference: inference.clone(),
-            mismatch: mismatch.clone(),
-        };
-
-        let sample_payload = serde_json::to_string(&sample).unwrap_or_else(|_| "{}".to_string());
-        let _ = db.log_spy_event("sample", &sample_payload);
-        let _ = db.set_spy_state(
-            STATE_RUNTIME,
-            &serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_string()),
-        );
-
-        if let Some(report) = mismatch {
-            let serialized = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
-            let _ = db.log_spy_event("mismatch", &serialized);
-            let _ = db.set_spy_state(STATE_LAST_MISMATCH, &serialized);
-            let _ = db.set_spy_state(
-                STATE_LAST_MATCHES,
-                &serde_json::to_string(&report.suggestions).unwrap_or_else(|_| "[]".to_string()),
-            );
-
-            if should_notify(&db, spy_cfg.notify_cooldown_seconds as i64, now)
-                && dispatch_notification(&spy_cfg.notification_mode, &report)
-            {
-                let _ = db.set_spy_state(STATE_LAST_NOTIFY_AT, &now.to_rfc3339());
-            }
-        }
-
+        run_tick(&spy_cfg, &hints, &db, api.as_ref(), &mut state)?;
         std::thread::sleep(Duration::from_secs(spy_cfg.poll_seconds));
     }
+}
+
+fn run_tick(
+    spy_cfg: &SpySettings,
+    hints: &crate::user_config::SpyHints,
+    db: &Db,
+    api: Option<&HarvestClient>,
+    state: &mut DaemonState,
+) -> SpyResult<()> {
+    let now = Utc::now();
+
+    // Periodic prune of old events
+    state.prune_counter = state.prune_counter.wrapping_add(1);
+    if state.prune_counter % 60 == 1 {
+        let _ = db.prune_spy_events(SPY_EVENT_RETENTION_HOURS);
+    }
+
+    // Pause management
+    let paused = check_pause(db, now)?;
+
+    // Periodic sync
+    if let Some(client) = api {
+        if state.last_sync.elapsed() >= state.sync_interval {
+            sync_today(client, db);
+            state.last_sync = Instant::now();
+        }
+    }
+
+    let sample = collect_sample(now);
+    if state.last_context_key.as_deref() != Some(sample.context_key.as_str()) {
+        state.last_context_key = Some(sample.context_key.clone());
+        state.stable_since = Some(now);
+        let payload = serde_json::to_string(&json!({
+            "at": now.to_rfc3339(),
+            "context_key": sample.context_key,
+            "app_class": sample.focus.app_class,
+            "app_title": sample.focus.app_title,
+        }))
+        .unwrap_or_else(|_| "{}".to_string());
+        let _ = db.log_spy_event("context_changed", &payload);
+    }
+
+    let stable_for_seconds = state
+        .stable_since
+        .map(|start| now.signed_duration_since(start).num_seconds())
+        .unwrap_or(0);
+
+    let learned_ticket = db
+        .best_ticket_for_pattern(&sample.context_key)
+        .ok()
+        .flatten();
+    let mut inference = inference::infer_ticket(
+        &sample,
+        now,
+        state.sticky_ticket.as_deref(),
+        state.sticky_until,
+        learned_ticket.as_deref(),
+        spy_cfg.sticky_minutes as i64,
+    );
+
+    if let Some(ticket) = inference.ticket_key.clone() {
+        if inference.source.starts_with("direct") {
+            let _ = db.record_spy_pattern(&sample.context_key, &ticket);
+        }
+
+        state.sticky_ticket = Some(ticket.clone());
+        state.sticky_until = inference
+            .sticky_until
+            .as_deref()
+            .and_then(parse_rfc3339_utc);
+
+        if let Some(info) =
+            linear::enrich_ticket_with_linear(db, &ticket, spy_cfg.linear_cache_ttl_hours as i64)
+        {
+            if info.project_name.is_some() {
+                inference.linear_project = info.project_name;
+            }
+            if info.title.is_some() {
+                inference.linear_title = info.title;
+            }
+        }
+    } else if state.sticky_until.is_some_and(|until| until <= now) {
+        state.sticky_ticket = None;
+        state.sticky_until = None;
+    }
+
+    let running = db.get_running_entry().ok().flatten();
+    let ignored = is_ignored_app(&sample.focus, &hints.ignored_apps);
+
+    let mismatch = if paused || ignored {
+        None
+    } else {
+        build_mismatch_report(
+            db,
+            &inference,
+            &sample.context_key,
+            running.as_ref(),
+            stable_for_seconds,
+            now,
+            spy_cfg.stable_seconds as i64,
+            &hints.linear_project_map,
+        )
+    };
+
+    let snapshot = RuntimeSnapshot {
+        observed_at: now.to_rfc3339(),
+        paused_until: pause::paused_until(db)
+            .ok()
+            .flatten()
+            .map(|ts| ts.to_rfc3339()),
+        stable_since: state.stable_since.map(|ts| ts.to_rfc3339()),
+        stable_for_seconds,
+        sample: sample.clone(),
+        inference: inference.clone(),
+        mismatch: mismatch.clone(),
+    };
+
+    let sample_payload = serde_json::to_string(&sample).unwrap_or_else(|_| "{}".to_string());
+    let _ = db.log_spy_event("sample", &sample_payload);
+    let _ = db.set_spy_state(
+        STATE_RUNTIME,
+        &serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_string()),
+    );
+
+    if let Some(report) = mismatch {
+        let serialized = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
+        let _ = db.log_spy_event("mismatch", &serialized);
+        let _ = db.set_spy_state(STATE_LAST_MISMATCH, &serialized);
+        let _ = db.set_spy_state(
+            STATE_LAST_MATCHES,
+            &serde_json::to_string(&report.suggestions).unwrap_or_else(|_| "[]".to_string()),
+        );
+
+        if should_notify(db, spy_cfg.notify_cooldown_seconds as i64, now)
+            && dispatch_notification(&spy_cfg.notification_mode, &report)
+        {
+            let _ = db.set_spy_state(STATE_LAST_NOTIFY_AT, &now.to_rfc3339());
+        }
+    }
+
+    Ok(())
+}
+
+/// Returns `true` if currently paused (auto-resumes expired pauses).
+fn check_pause(db: &Db, now: DateTime<Utc>) -> SpyResult<bool> {
+    let mut paused_until = pause::paused_until(db)?;
+    if paused_until.is_some_and(|until| until <= now) {
+        pause::resume(db)?;
+        paused_until = None;
+    }
+    Ok(paused_until.is_some_and(|until| until > now))
 }
 
 fn build_mismatch_report(
@@ -306,8 +353,15 @@ fn sync_today(client: &HarvestClient, db: &Db) {
     if db.clear_running_flags().is_err() {
         return;
     }
-    if let Err(err) = client.sync_time_entries(db, &today, &today) {
-        log::warn!("spy sync_time_entries failed: {err}");
+    match client.fetch_time_entries(&today, &today) {
+        Ok(entries) => {
+            for entry in &entries {
+                if let Err(err) = db.upsert_time_entry(entry) {
+                    log::warn!("spy sync_today: failed to upsert entry {}: {err}", entry.id);
+                }
+            }
+        }
+        Err(err) => log::warn!("spy sync_today failed: {err}"),
     }
 }
 
@@ -326,8 +380,5 @@ fn format_running_label(entry: &TimeEntry) -> String {
 }
 
 fn open_db() -> Option<Db> {
-    let data_dir = dirs::data_dir()?;
-    let dir = data_dir.join("harvester");
-    std::fs::create_dir_all(&dir).ok()?;
-    Db::open(&dir.join("harvester.db")).ok()
+    crate::service::open_db()
 }

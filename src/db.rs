@@ -303,10 +303,22 @@ impl Db {
         Ok(rows.collect::<SqlResult<Vec<_>>>()?)
     }
 
-    pub fn deactivate_all_assignments(&self) -> Result<(), DbError> {
-        self.conn.execute("UPDATE projects SET is_active = 0", [])?;
-        self.conn.execute("UPDATE tasks SET is_active = 0", [])?;
+    pub fn transaction<F>(&self, f: F) -> Result<(), DbError>
+    where
+        F: FnOnce(&rusqlite::Connection) -> Result<(), DbError>,
+    {
+        let tx = self.conn.unchecked_transaction()?;
+        f(&tx)?;
+        tx.commit()?;
         Ok(())
+    }
+
+    pub fn deactivate_all_assignments(&self) -> Result<(), DbError> {
+        self.transaction(|conn| {
+            conn.execute("UPDATE projects SET is_active = 0", [])?;
+            conn.execute("UPDATE tasks SET is_active = 0", [])?;
+            Ok(())
+        })
     }
 
     pub fn clear_running_flags(&self) -> Result<(), DbError> {
@@ -904,5 +916,98 @@ mod tests {
                 .is_empty()
         );
         assert!(db.get_linear_issue_cache("ENG-1").unwrap().is_none());
+    }
+
+    #[test]
+    fn transaction_deactivates_both_tables_atomically() {
+        let db = Db::open_memory().unwrap();
+        db.upsert_project(&Project {
+            id: 1,
+            client_id: 100,
+            client_name: "Acme".into(),
+            name: "Alpha".into(),
+            code: "A".into(),
+            is_active: true,
+            is_billable: true,
+        })
+        .unwrap();
+        db.upsert_task(&Task {
+            id: 10,
+            project_id: 1,
+            name: "Dev".into(),
+            is_billable: true,
+            is_active: true,
+        })
+        .unwrap();
+
+        // Both rows start active
+        let active_project: i64 = db
+            .conn
+            .query_row("SELECT is_active FROM projects WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let active_task: i64 = db
+            .conn
+            .query_row(
+                "SELECT is_active FROM tasks WHERE project_id = 1 AND id = 10",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(active_project, 1);
+        assert_eq!(active_task, 1);
+
+        db.deactivate_all_assignments().unwrap();
+
+        let inactive_project: i64 = db
+            .conn
+            .query_row("SELECT is_active FROM projects WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let inactive_task: i64 = db
+            .conn
+            .query_row(
+                "SELECT is_active FROM tasks WHERE project_id = 1 AND id = 10",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(inactive_project, 0);
+        assert_eq!(inactive_task, 0);
+    }
+
+    #[test]
+    fn transaction_rolls_back_on_error() {
+        let db = Db::open_memory().unwrap();
+        db.upsert_project(&Project {
+            id: 1,
+            client_id: 100,
+            client_name: "Acme".into(),
+            name: "Alpha".into(),
+            code: "A".into(),
+            is_active: true,
+            is_billable: true,
+        })
+        .unwrap();
+
+        // Run a transaction that succeeds the first statement then returns an error;
+        // the project row must remain unchanged.
+        let result = db.transaction(|conn| {
+            conn.execute("UPDATE projects SET is_active = 0", [])?;
+            // Force a deliberate error after the UPDATE
+            Err(DbError::Sqlite(rusqlite::Error::InvalidQuery))
+        });
+        assert!(result.is_err());
+
+        // Rollback means the project should still be active
+        let is_active: i64 = db
+            .conn
+            .query_row("SELECT is_active FROM projects WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(is_active, 1, "transaction should have been rolled back");
     }
 }

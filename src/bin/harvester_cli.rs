@@ -1,9 +1,9 @@
 use chrono::{Local, Utc};
-use harvester::api::HarvestClient;
 use harvester::credentials;
-use harvester::db::Db;
+use harvester::format::{end_from_start, format_elapsed, format_hours, live_hours};
 use harvester::fuzzy;
 use harvester::models::TimeEntry;
+use harvester::service::{self, HarvestService};
 use harvester::spy;
 use harvester::spy::pause;
 use harvester::spy::types::{
@@ -292,13 +292,13 @@ fn cmd_spy_logs(args: &[String]) {
 }
 
 fn cmd_spy_fix_note() {
-    let (db, client) = load_or_die();
-    let Some(ticket) = spy::actions::inferred_ticket_from_runtime(&db) else {
+    let svc = load_or_die();
+    let Some(ticket) = spy::actions::inferred_ticket_from_runtime(&svc.db) else {
         eprintln!("No inferred ticket available in runtime snapshot.");
         std::process::exit(1);
     };
 
-    match spy::actions::apply_ticket_to_running_note(&db, &client, &ticket) {
+    match spy::actions::apply_ticket_to_running_note(&svc.db, &svc.client, &ticket) {
         Ok(msg) => println!("{msg}"),
         Err(err) => {
             eprintln!("{err}");
@@ -321,8 +321,8 @@ fn cmd_spy_apply(args: &[String]) {
         std::process::exit(1);
     }
 
-    let (db, client) = load_or_die();
-    let candidates = spy::actions::latest_candidates(&db);
+    let svc = load_or_die();
+    let candidates = spy::actions::latest_candidates(&svc.db);
     if candidates.is_empty() {
         eprintln!("No candidate suggestions available yet.");
         std::process::exit(1);
@@ -336,13 +336,13 @@ fn cmd_spy_apply(args: &[String]) {
         std::process::exit(1);
     };
 
-    let ticket = spy::actions::load_last_mismatch_report(&db)
+    let ticket = spy::actions::load_last_mismatch_report(&svc.db)
         .and_then(|report| report.ticket_key)
-        .or_else(|| spy::actions::inferred_ticket_from_runtime(&db));
+        .or_else(|| spy::actions::inferred_ticket_from_runtime(&svc.db));
 
-    match spy::actions::apply_candidate(&db, &client, candidate, ticket.as_deref()) {
+    match spy::actions::apply_candidate(&svc.db, &svc.client, candidate, ticket.as_deref()) {
         Ok(msg) => {
-            spy::actions::learn_selected_candidate(&db, candidate);
+            spy::actions::learn_selected_candidate(&svc.db, candidate);
             println!("{msg}");
         }
         Err(err) => {
@@ -406,29 +406,28 @@ fn cmd_spy_reset() {
     }
 }
 
-fn open_db_or_die() -> Db {
-    open_db().unwrap_or_else(|| {
+fn open_db_or_die() -> harvester::db::Db {
+    service::open_db().unwrap_or_else(|| {
         eprintln!("Error: could not open database");
         std::process::exit(1);
     })
 }
 
-fn load_or_die() -> (Db, HarvestClient) {
+fn load_or_die() -> HarvestService {
     let config = credentials::load_config().unwrap_or_else(|e| {
         eprintln!("Error: {e}");
         std::process::exit(1);
     });
-    let db = open_db().unwrap_or_else(|| {
+    let db = service::open_db().unwrap_or_else(|| {
         eprintln!("Error: could not open database");
         std::process::exit(1);
     });
-    let client = HarvestClient::new(&config);
-    (db, client)
+    HarvestService::new(config, db)
 }
 
 fn cmd_status() {
-    let (db, _) = load_or_die();
-    match db.get_running_entry() {
+    let svc = load_or_die();
+    match svc.running_entry() {
         Ok(Some(e)) => {
             let elapsed = format_elapsed(&e.timer_started_at);
             println!("Running: {} > {} [{elapsed}]", e.project_code, e.task_name);
@@ -438,9 +437,9 @@ fn cmd_status() {
 }
 
 fn cmd_today() {
-    let (db, _) = load_or_die();
+    let svc = load_or_die();
     let today = Local::now().format("%Y-%m-%d").to_string();
-    let entries = db.get_today_entries(&today).unwrap_or_default();
+    let entries = svc.today_entries(&today).unwrap_or_default();
 
     if entries.is_empty() {
         println!("No entries today");
@@ -475,7 +474,7 @@ fn cmd_today() {
 }
 
 fn cmd_start(query_parts: &[String]) {
-    let (db, client) = load_or_die();
+    let svc = load_or_die();
     let query = query_parts.join(" ");
 
     if query.is_empty() {
@@ -483,7 +482,7 @@ fn cmd_start(query_parts: &[String]) {
         std::process::exit(1);
     }
 
-    let combos = db.get_all_combos().unwrap_or_default();
+    let combos = svc.all_combos().unwrap_or_default();
     let ranked = fuzzy::rank_combos(&combos, &query, 5);
 
     if ranked.is_empty() {
@@ -493,11 +492,9 @@ fn cmd_start(query_parts: &[String]) {
 
     let best = &combos[ranked[0].index];
     let today = Local::now().format("%Y-%m-%d").to_string();
-    let now = Local::now().format("%H:%M").to_string();
 
-    match client.create_time_entry(best.project_id, best.task_id, &today, Some(&now), "") {
-        Ok(entry) => {
-            let _ = db.upsert_time_entry(&entry);
+    match svc.start_timer(best.project_id, best.task_id, &today, "") {
+        Ok(_entry) => {
             println!("Started: {} > {}", best.project_code, best.task_name);
         }
         Err(e) => {
@@ -508,9 +505,9 @@ fn cmd_start(query_parts: &[String]) {
 }
 
 fn cmd_resume_last() {
-    let (db, client) = load_or_die();
-    let running_id = db.get_running_entry().ok().flatten().map(|e| e.id);
-    let recent = db.get_recent_entries(20).unwrap_or_default();
+    let svc = load_or_die();
+    let running_id = svc.running_entry().ok().flatten().map(|e| e.id);
+    let recent = svc.recent_entries(20).unwrap_or_default();
     let Some(target) = select_resume_target(recent, running_id) else {
         if running_id.is_some() {
             eprintln!("No previous task found before the running timer");
@@ -521,11 +518,9 @@ fn cmd_resume_last() {
     };
 
     let today = Local::now().format("%Y-%m-%d").to_string();
-    let now = Local::now().format("%H:%M").to_string();
 
-    match client.create_time_entry(target.project_id, target.task_id, &today, Some(&now), "") {
-        Ok(entry) => {
-            let _ = db.upsert_time_entry(&entry);
+    match svc.start_timer(target.project_id, target.task_id, &today, "") {
+        Ok(_entry) => {
             notify_previous_task(&target);
             println!("Resumed: {}", format_task_label(&target));
         }
@@ -537,45 +532,41 @@ fn cmd_resume_last() {
 }
 
 fn cmd_stop() {
-    let (db, client) = load_or_die();
-    match db.get_running_entry() {
-        Ok(Some(e)) => match client.stop_time_entry(e.id) {
-            Ok(()) => {
-                let today = Local::now().format("%Y-%m-%d").to_string();
-                let _ = client.sync_time_entries(&db, &today, &today);
-                println!("Stopped: {} > {}", e.project_code, e.task_name);
+    let svc = load_or_die();
+    match svc.running_entry() {
+        Ok(Some(e)) => {
+            let today = Local::now().format("%Y-%m-%d").to_string();
+            match svc.stop_timer(e.id) {
+                Ok(()) => {
+                    let _ = svc.sync_today(&today);
+                    println!("Stopped: {} > {}", e.project_code, e.task_name);
+                }
+                Err(err) => {
+                    eprintln!("Error stopping timer: {err}");
+                    std::process::exit(1);
+                }
             }
-            Err(err) => {
-                eprintln!("Error stopping timer: {err}");
-                std::process::exit(1);
-            }
-        },
+        }
         _ => println!("No timer running"),
     }
 }
 
 fn cmd_sync() {
-    let (db, client) = load_or_die();
+    let svc = load_or_die();
     let today = Local::now().format("%Y-%m-%d").to_string();
     let thirty_ago = (Local::now() - chrono::Duration::days(30))
         .format("%Y-%m-%d")
         .to_string();
 
-    print!("Syncing projects... ");
-    match client.sync_project_assignments(&db) {
-        Ok(()) => println!("ok"),
-        Err(e) => println!("error: {e}"),
-    }
-
-    let _ = db.clear_running_flags();
-    print!("Syncing time entries... ");
-    match client.sync_time_entries(&db, &thirty_ago, &today) {
+    print!("Syncing projects and time entries... ");
+    match svc.sync_full(&thirty_ago, &today) {
         Ok(()) => println!("ok"),
         Err(e) => println!("error: {e}"),
     }
 }
 
 fn cmd_setup() {
+    use harvester::api::HarvestClient;
     use harvester::models::Config;
     use std::io::{self, Write};
 
@@ -611,27 +602,6 @@ fn cmd_setup() {
         Ok(()) => println!("Credentials stored in OS keychain"),
         Err(e) => eprintln!("Error: {e}"),
     }
-}
-
-fn open_db() -> Option<Db> {
-    let data_dir = dirs::data_dir()?;
-    let dir = data_dir.join("harvester");
-    std::fs::create_dir_all(&dir).ok()?;
-    Db::open(&dir.join("harvester.db")).ok()
-}
-
-fn live_hours(e: &harvester::models::TimeEntry) -> f64 {
-    if e.is_running
-        && let Some(ts) = &e.timer_started_at
-        && let Ok(started) = chrono::DateTime::parse_from_rfc3339(ts)
-    {
-        let secs = Local::now()
-            .signed_duration_since(started)
-            .num_seconds()
-            .max(0);
-        return secs as f64 / 3600.0;
-    }
-    e.hours
 }
 
 fn select_resume_target(
@@ -672,42 +642,6 @@ fn format_task_label(entry: &TimeEntry) -> String {
     } else {
         format!("{} > {}", entry.project_code, entry.task_name)
     }
-}
-
-fn end_from_start(started: &str, hours: f64) -> String {
-    let s = &started[..5.min(started.len())];
-    let parts: Vec<&str> = s.split(':').collect();
-    if parts.len() >= 2
-        && let (Ok(h), Ok(m)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>())
-    {
-        let total_mins = h * 60 + m + (hours * 60.0).round() as u32;
-        return format!("{:02}:{:02}", (total_mins / 60) % 24, total_mins % 60);
-    }
-    s.to_string()
-}
-
-fn format_elapsed(timer_started_at: &Option<String>) -> String {
-    let Some(ts) = timer_started_at else {
-        return "00:00:00".to_string();
-    };
-    let Ok(started) = chrono::DateTime::parse_from_rfc3339(ts) else {
-        return "00:00:00".to_string();
-    };
-    let secs = Local::now()
-        .signed_duration_since(started)
-        .num_seconds()
-        .max(0);
-    format!(
-        "{:02}:{:02}:{:02}",
-        secs / 3600,
-        (secs % 3600) / 60,
-        secs % 60
-    )
-}
-
-fn format_hours(hours: f64) -> String {
-    let total_mins = (hours * 60.0).round() as u32;
-    format!("{}:{:02}", total_mins / 60, total_mins % 60)
 }
 
 #[cfg(test)]

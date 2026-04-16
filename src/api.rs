@@ -1,6 +1,6 @@
-use crate::db::Db;
-use crate::models::{Config, TimeEntry, User};
+use crate::models::{Config, Project, Task, TimeEntry, User};
 use reqwest::blocking::Client;
+use reqwest::Method;
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -40,19 +40,12 @@ impl HarvestClient {
         Ok(body)
     }
 
-    pub fn sync_project_assignments(&self, db: &Db) -> Result<(), ApiError> {
-        let _ = db.deactivate_all_assignments();
-        let mut page = 1u32;
-        loop {
-            let resp: ProjectAssignmentsPage = self
-                .get(
-                    "/users/me/project_assignments",
-                    &[("page", &page.to_string())],
-                )?
-                .json()?;
-
+    /// Fetch all project assignments (paginated). Pure HTTP — no DB writes.
+    pub fn fetch_project_assignments(&self) -> Result<Vec<(Project, Vec<Task>)>, ApiError> {
+        let mut result = Vec::new();
+        self.paginate::<ProjectAssignmentsPage, _>("/users/me/project_assignments", &[], |resp| {
             for pa in &resp.project_assignments {
-                let _ = db.upsert_project(&crate::models::Project {
+                let project = Project {
                     id: pa.project.id,
                     client_id: pa.client.id,
                     client_name: pa.client.name.clone(),
@@ -60,46 +53,39 @@ impl HarvestClient {
                     code: pa.project.code.clone().unwrap_or_default(),
                     is_active: pa.is_active,
                     is_billable: pa.project.is_billable,
-                });
-                for ta in &pa.task_assignments {
-                    let _ = db.upsert_task(&crate::models::Task {
+                };
+                let tasks: Vec<Task> = pa
+                    .task_assignments
+                    .iter()
+                    .map(|ta| Task {
                         id: ta.task.id,
                         project_id: pa.project.id,
                         name: ta.task.name.clone(),
                         is_billable: ta.billable,
                         is_active: ta.is_active,
-                    });
-                }
+                    })
+                    .collect();
+                result.push((project, tasks));
             }
-
-            if page >= resp.total_pages {
-                break;
-            }
-            page += 1;
-        }
-        Ok(())
+        })?;
+        Ok(result)
     }
 
-    pub fn sync_time_entries(&self, db: &Db, from: &str, to: &str) -> Result<(), ApiError> {
-        let mut page = 1u32;
-        loop {
-            let resp: TimeEntriesPage = self
-                .get(
-                    "/time_entries",
-                    &[("from", from), ("to", to), ("page", &page.to_string())],
-                )?
-                .json()?;
-
-            for te in &resp.time_entries {
-                let _ = db.upsert_time_entry(&json_to_time_entry(te));
-            }
-
-            if page >= resp.total_pages {
-                break;
-            }
-            page += 1;
-        }
-        Ok(())
+    /// Fetch time entries for a date range (paginated). Pure HTTP — no DB writes.
+    pub fn fetch_time_entries(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<TimeEntry>, ApiError> {
+        let mut result = Vec::new();
+        self.paginate::<TimeEntriesPage, _>(
+            "/time_entries",
+            &[("from", from), ("to", to)],
+            |resp| {
+                result.extend(resp.time_entries.iter().map(json_to_time_entry));
+            },
+        )?;
+        Ok(result)
     }
 
     pub fn create_time_entry(
@@ -124,14 +110,8 @@ impl HarvestClient {
     }
 
     pub fn stop_time_entry(&self, id: i64) -> Result<(), ApiError> {
-        let url = format!("{}/time_entries/{id}/stop", self.base_url);
         let resp = self
-            .client
-            .patch(&url)
-            .bearer_auth(&self.pat)
-            .header("Harvest-Account-Id", &self.account_id)
-            .header("User-Agent", "Harvester")
-            .header("Content-Type", "application/json")
+            .request(Method::PATCH, &format!("/time_entries/{id}/stop"))
             .send()?;
         check_response(resp)?;
         Ok(())
@@ -145,16 +125,22 @@ impl HarvestClient {
     }
 
     pub fn delete_time_entry(&self, id: i64) -> Result<(), ApiError> {
-        let url = format!("{}/time_entries/{id}", self.base_url);
         let resp = self
-            .client
-            .delete(&url)
-            .bearer_auth(&self.pat)
-            .header("Harvest-Account-Id", &self.account_id)
-            .header("User-Agent", "Harvester")
+            .request(Method::DELETE, &format!("/time_entries/{id}"))
             .send()?;
         check_response(resp)?;
         Ok(())
+    }
+
+    // --- Private helpers ---
+
+    fn request(&self, method: Method, path: &str) -> reqwest::blocking::RequestBuilder {
+        let url = format!("{}{path}", self.base_url);
+        self.client
+            .request(method, &url)
+            .bearer_auth(&self.pat)
+            .header("Harvest-Account-Id", &self.account_id)
+            .header("User-Agent", "Harvester")
     }
 
     fn get(
@@ -162,15 +148,7 @@ impl HarvestClient {
         path: &str,
         query: &[(&str, &str)],
     ) -> Result<reqwest::blocking::Response, ApiError> {
-        let url = format!("{}{path}", self.base_url);
-        let resp = self
-            .client
-            .get(&url)
-            .query(query)
-            .bearer_auth(&self.pat)
-            .header("Harvest-Account-Id", &self.account_id)
-            .header("User-Agent", "Harvester")
-            .send()?;
+        let resp = self.request(Method::GET, path).query(query).send()?;
         check_response(resp)
     }
 
@@ -179,16 +157,8 @@ impl HarvestClient {
         path: &str,
         body: &serde_json::Value,
     ) -> Result<reqwest::blocking::Response, ApiError> {
-        let url = format!("{}{path}", self.base_url);
-        log::debug!("POST {url} body={body}");
-        let resp = self
-            .client
-            .post(&url)
-            .bearer_auth(&self.pat)
-            .header("Harvest-Account-Id", &self.account_id)
-            .header("User-Agent", "Harvester")
-            .json(body)
-            .send()?;
+        log::debug!("POST {}{path} body={body}", self.base_url);
+        let resp = self.request(Method::POST, path).json(body).send()?;
         check_response(resp)
     }
 
@@ -197,18 +167,39 @@ impl HarvestClient {
         path: &str,
         body: &serde_json::Value,
     ) -> Result<reqwest::blocking::Response, ApiError> {
-        let url = format!("{}{path}", self.base_url);
-        log::debug!("PATCH {url} body={body}");
-        let resp = self
-            .client
-            .patch(&url)
-            .bearer_auth(&self.pat)
-            .header("Harvest-Account-Id", &self.account_id)
-            .header("User-Agent", "Harvester")
-            .json(body)
-            .send()?;
+        log::debug!("PATCH {}{path} body={body}", self.base_url);
+        let resp = self.request(Method::PATCH, path).json(body).send()?;
         check_response(resp)
     }
+
+    /// Drive a paginated endpoint, calling `process` with each page's response.
+    fn paginate<R, F>(&self, path: &str, base_params: &[(&str, &str)], mut process: F) -> Result<(), ApiError>
+    where
+        R: for<'de> Deserialize<'de> + Paginated,
+        F: FnMut(&R),
+    {
+        let mut page = 1u32;
+        loop {
+            let page_str = page.to_string();
+            let mut params: Vec<(&str, &str)> = Vec::with_capacity(base_params.len() + 1);
+            params.extend_from_slice(base_params);
+            params.push(("page", &page_str));
+            let resp: R = self.get(path, &params)?.json()?;
+            let total = resp.total_pages();
+            process(&resp);
+            if page >= total {
+                break;
+            }
+            page += 1;
+        }
+        Ok(())
+    }
+}
+
+// --- Pagination trait ---
+
+trait Paginated {
+    fn total_pages(&self) -> u32;
 }
 
 // --- JSON deserialization types ---
@@ -217,6 +208,12 @@ impl HarvestClient {
 struct ProjectAssignmentsPage {
     project_assignments: Vec<JsonProjectAssignment>,
     total_pages: u32,
+}
+
+impl Paginated for ProjectAssignmentsPage {
+    fn total_pages(&self) -> u32 {
+        self.total_pages
+    }
 }
 
 #[derive(Deserialize)]
@@ -262,6 +259,12 @@ struct JsonTask {
 struct TimeEntriesPage {
     time_entries: Vec<JsonTimeEntry>,
     total_pages: u32,
+}
+
+impl Paginated for TimeEntriesPage {
+    fn total_pages(&self) -> u32 {
+        self.total_pages
+    }
 }
 
 #[derive(Deserialize)]

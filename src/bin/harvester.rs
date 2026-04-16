@@ -1,12 +1,12 @@
 use chrono::Local;
 use eframe::egui;
 use egui::{Color32, CornerRadius, FontId, Pos2, Rect, RichText, Stroke, StrokeKind, pos2, vec2};
-use harvester::api::HarvestClient;
 use harvester::credentials;
-use harvester::db::Db;
+use harvester::format::{end_from_start, format_hours, live_hours};
 use harvester::fuzzy::{self, RankedResult};
 use harvester::models::{RankedCombo, TimeEntry};
 use harvester::palette::{self, Color, Palette};
+use harvester::service::{self, HarvestService};
 use harvester::user_config;
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -42,23 +42,62 @@ fn main() -> eframe::Result {
     )
 }
 
-struct App {
-    db: Option<Db>,
-    api: Option<HarvestClient>,
-    config: Option<harvester::models::Config>,
-    pal: Palette,
+// --- Sub-structs for App decomposition ---
+
+/// Data loaded from the database (refreshed after each sync/action).
+struct DataCache {
     combos: Vec<RankedCombo>,
-    filtered: Vec<RankedResult>,
     today: Vec<TimeEntry>,
     running: Option<TimeEntry>,
-    search: String,
-    sel: usize,
-    date: String,
     elapsed: String,
+}
+
+impl Default for DataCache {
+    fn default() -> Self {
+        Self {
+            combos: vec![],
+            today: vec![],
+            running: None,
+            elapsed: "00:00:00".into(),
+        }
+    }
+}
+
+/// Search input and selection state.
+struct SearchState {
+    query: String,
+    sel: usize,
+    filtered: Vec<RankedResult>,
     sel_y: f32,
-    first: bool,
+}
+
+impl Default for SearchState {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            sel: 0,
+            filtered: vec![],
+            sel_y: 0.0,
+        }
+    }
+}
+
+/// Background sync state.
+struct SyncState {
     last_sync: Instant,
-    sync_rx: Option<mpsc::Receiver<()>>,
+    rx: Option<mpsc::Receiver<()>>,
+}
+
+// --- App ---
+
+struct App {
+    service: Option<HarvestService>,
+    pal: Palette,
+    cache: DataCache,
+    search: SearchState,
+    sync: SyncState,
+    date: String,
+    first: bool,
 }
 
 impl App {
@@ -98,66 +137,60 @@ impl App {
             theme.accent,
         );
         let date = Local::now().format("%Y-%m-%d").to_string();
-        let config = credentials::load_config().ok();
-        let db = open_db();
-        let api = config.as_ref().map(HarvestClient::new);
+        let service = credentials::load_config()
+            .ok()
+            .zip(service::open_db())
+            .map(|(config, db)| HarvestService::new(config, db));
 
         let mut app = Self {
-            db,
-            api,
-            config,
+            service,
             pal,
-            combos: vec![],
-            filtered: vec![],
-            today: vec![],
-            running: None,
-            search: String::new(),
-            sel: 0,
+            cache: DataCache::default(),
+            search: SearchState::default(),
+            sync: SyncState {
+                last_sync: Instant::now(),
+                rx: None,
+            },
             date,
-            elapsed: "00:00:00".into(),
-            sel_y: 0.0,
             first: true,
-            last_sync: Instant::now(),
-            sync_rx: None,
         };
-        // Load cached data from DB immediately — window appears fast
         app.reload();
-        // Sync from Harvest API in background
         app.spawn_sync(true);
         app
     }
 
     fn reload(&mut self) {
-        if let Some(db) = &self.db {
-            self.combos = db.get_all_combos().unwrap_or_default();
-            self.today = db.get_today_entries(&self.date).unwrap_or_default();
-            self.running = db.get_running_entry().unwrap_or(None);
+        if let Some(svc) = &self.service {
+            if let Ok((combos, today, running)) = svc.reload(&self.date) {
+                self.cache.combos = combos;
+                self.cache.today = today;
+                self.cache.running = running;
+            }
         }
         self.rerank();
     }
 
     fn spawn_sync(&mut self, full: bool) {
-        if self.sync_rx.is_some() {
+        if self.sync.rx.is_some() {
             return; // sync already in flight
         }
-        let Some(cfg) = self.config.clone() else {
+        let Some(svc) = &self.service else {
             return;
         };
+        let cfg = svc.config.clone();
         let date = self.date.clone();
         let (tx, rx) = mpsc::channel();
-        self.sync_rx = Some(rx);
+        self.sync.rx = Some(rx);
         std::thread::spawn(move || {
-            let client = HarvestClient::new(&cfg);
-            if let Some(db) = open_db() {
-                let _ = db.clear_running_flags();
+            if let Some(db) = service::open_db() {
+                let svc = HarvestService::new(cfg, db);
                 if full {
-                    let _ = client.sync_project_assignments(&db);
                     let ago = (Local::now() - chrono::Duration::days(30))
                         .format("%Y-%m-%d")
                         .to_string();
-                    let _ = client.sync_time_entries(&db, &ago, &date);
+                    let _ = svc.sync_full(&ago, &date);
                 } else {
-                    let _ = client.sync_time_entries(&db, &date, &date);
+                    let _ = svc.sync_today(&date);
                 }
             }
             let _ = tx.send(());
@@ -165,87 +198,66 @@ impl App {
     }
 
     fn rerank(&mut self) {
-        self.filtered = fuzzy::rank_combos(&self.combos, &self.search, MAX_VISIBLE);
-        if self.filtered.is_empty() {
-            self.sel = 0;
-        } else if self.sel >= self.filtered.len() {
-            self.sel = self.filtered.len() - 1;
+        self.search.filtered =
+            fuzzy::rank_combos(&self.cache.combos, &self.search.query, MAX_VISIBLE);
+        if self.search.filtered.is_empty() {
+            self.search.sel = 0;
+        } else if self.search.sel >= self.search.filtered.len() {
+            self.search.sel = self.search.filtered.len() - 1;
         }
     }
 
     fn start_timer(&mut self) {
-        if self.filtered.is_empty() || self.sel >= self.filtered.len() {
+        if self.search.filtered.is_empty() || self.search.sel >= self.search.filtered.len() {
             return;
         }
-        let combo = &self.combos[self.filtered[self.sel].index];
+        let combo = &self.cache.combos[self.search.filtered[self.search.sel].index];
         let (pid, tid) = (combo.project_id, combo.task_id);
         log::info!("Starting: {} > {}", combo.project_code, combo.task_name);
-        let now = Local::now().format("%H:%M").to_string();
-        if let (Some(c), Some(d)) = (&self.api, &self.db) {
-            match c.create_time_entry(pid, tid, &self.date, Some(&now), "") {
-                Ok(entry) => {
-                    log::info!("Started (id={})", entry.id);
-                    let _ = d.clear_running_flags();
-                    let _ = d.upsert_time_entry(&entry);
-                }
+        if let Some(svc) = &self.service {
+            match svc.start_timer(pid, tid, &self.date, "") {
+                Ok(entry) => log::info!("Started (id={})", entry.id),
                 Err(e) => log::error!("Failed: {e}"),
             }
         }
-        self.search.clear();
+        self.search.query.clear();
         self.reload();
         self.spawn_sync(false);
     }
 
     fn stop_timer(&mut self) {
-        let id = match &self.running {
+        let id = match &self.cache.running {
             Some(e) => e.id,
             None => return,
         };
         log::info!("Stopping timer {id}");
-        if let Some(c) = &self.api
-            && let Err(e) = c.stop_time_entry(id)
-        {
-            log::error!("Stop failed: {e}");
-        }
-        if let Some(d) = &self.db {
-            let _ = d.clear_running_flags();
+        if let Some(svc) = &self.service {
+            if let Err(e) = svc.stop_timer(id) {
+                log::error!("Stop failed: {e}");
+            }
         }
         self.reload();
         self.spawn_sync(false);
     }
 
     fn update_elapsed(&mut self) {
-        if let Some(entry) = &self.running
-            && let Some(ts) = &entry.timer_started_at
-            && let Ok(started) = chrono::DateTime::parse_from_rfc3339(ts)
-        {
-            let secs = Local::now()
-                .signed_duration_since(started)
-                .num_seconds()
-                .max(0);
-            self.elapsed = format!(
-                "{:02}:{:02}:{:02}",
-                secs / 3600,
-                (secs % 3600) / 60,
-                secs % 60
-            );
-            return;
-        }
-        self.elapsed = "00:00:00".into();
+        self.cache.elapsed = harvester::format::format_elapsed(
+            &self.cache.running.as_ref().and_then(|e| e.timer_started_at.clone()),
+        );
     }
 
     fn height(&self) -> f32 {
         let mut h = PAD * 2.0;
-        if self.running.is_some() {
+        if self.cache.running.is_some() {
             h += RUNNING_H + GAP;
         }
         h += SEARCH_H + GAP;
-        let n = self.filtered.len().min(MAX_VISIBLE);
+        let n = self.search.filtered.len().min(MAX_VISIBLE);
         if n > 0 {
             h += n as f32 * ROW_H + 12.0 + GAP;
         }
-        if !self.today.is_empty() {
-            h += 1.0 + 10.0 + 22.0 + self.today.len() as f32 * TODAY_ROW_H;
+        if !self.cache.today.is_empty() {
+            h += 1.0 + 10.0 + 22.0 + self.cache.today.len() as f32 * TODAY_ROW_H;
         }
         h.clamp(140.0, 780.0)
     }
@@ -260,16 +272,16 @@ impl eframe::App for App {
         self.update_elapsed();
 
         // Check if background sync finished
-        if let Some(rx) = &self.sync_rx
+        if let Some(rx) = &self.sync.rx
             && rx.try_recv().is_ok()
         {
-            self.sync_rx = None;
+            self.sync.rx = None;
             self.reload();
-            self.last_sync = Instant::now();
+            self.sync.last_sync = Instant::now();
         }
 
         // Re-sync today's entries every 60 seconds (non-blocking)
-        if self.last_sync.elapsed() > Duration::from_secs(60) {
+        if self.sync.last_sync.elapsed() > Duration::from_secs(60) {
             self.spawn_sync(false);
         }
 
@@ -285,15 +297,15 @@ impl eframe::App for App {
         if esc {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        if up && !self.filtered.is_empty() {
-            self.sel = if self.sel == 0 {
-                self.filtered.len() - 1
+        if up && !self.search.filtered.is_empty() {
+            self.search.sel = if self.search.sel == 0 {
+                self.search.filtered.len() - 1
             } else {
-                self.sel - 1
+                self.search.sel - 1
             };
         }
-        if down && !self.filtered.is_empty() {
-            self.sel = (self.sel + 1) % self.filtered.len();
+        if down && !self.search.filtered.is_empty() {
+            self.search.sel = (self.search.sel + 1) % self.search.filtered.len();
         }
         if shift_enter {
             self.start_timer();
@@ -306,8 +318,8 @@ impl eframe::App for App {
         }
 
         // Smooth selection animation
-        let target = self.sel as f32 * ROW_H;
-        self.sel_y += (target - self.sel_y) * 0.3;
+        let target = self.search.sel as f32 * ROW_H;
+        self.search.sel_y += (target - self.search.sel_y) * 0.3;
 
         let time = ctx.input(|i| i.time);
         let pal = self.pal;
@@ -331,14 +343,14 @@ impl eframe::App for App {
                         Stroke::new(1.0, c32(pal.border)),
                         StrokeKind::Outside,
                     );
-                    if let Some(entry) = self.running.clone() {
+                    if let Some(entry) = self.cache.running.clone() {
                         let r = Rect::from_min_size(pos2(cx, cy), vec2(cw, RUNNING_H));
-                        draw_running(p, &pal, &r, &entry, &self.elapsed, time);
+                        draw_running(p, &pal, &r, &entry, &self.cache.elapsed, time);
                     }
                     let sr = Rect::from_min_size(
                         pos2(
                             cx,
-                            cy + if self.running.is_some() {
+                            cy + if self.cache.running.is_some() {
                                 RUNNING_H + GAP
                             } else {
                                 0.0
@@ -349,7 +361,7 @@ impl eframe::App for App {
                     draw_search_bg(p, &pal, &sr, time);
                 }
 
-                if self.running.is_some() {
+                if self.cache.running.is_some() {
                     cy += RUNNING_H + GAP;
                 }
 
@@ -360,7 +372,7 @@ impl eframe::App for App {
                 );
                 let resp = ui.put(
                     te_rect,
-                    egui::TextEdit::singleline(&mut self.search)
+                    egui::TextEdit::singleline(&mut self.search.query)
                         .font(FontId::proportional(22.0))
                         .text_color(c32(pal.fg_primary))
                         .desired_width(f32::INFINITY)
@@ -385,14 +397,14 @@ impl eframe::App for App {
 
                 // Phase 3: paint results + today (immutable borrow again)
                 let p = ui.painter();
-                let n = self.filtered.len().min(MAX_VISIBLE);
+                let n = self.search.filtered.len().min(MAX_VISIBLE);
                 if n > 0 {
                     let rh = n as f32 * ROW_H + 12.0;
                     let rr = Rect::from_min_size(pos2(cx, cy), vec2(cw, rh));
                     p.rect_filled(rr, CornerRadius::same(12), c32(pal.bg_surface));
 
                     let sel_rect = Rect::from_min_size(
-                        pos2(rr.left() + 4.0, rr.top() + 6.0 + self.sel_y),
+                        pos2(rr.left() + 4.0, rr.top() + 6.0 + self.search.sel_y),
                         vec2(rr.width() - 8.0, ROW_H),
                     );
                     draw_glow(p, &sel_rect, c32(pal.accent), 0.25);
@@ -404,19 +416,19 @@ impl eframe::App for App {
                     );
                     p.rect_filled(bar, CornerRadius::same(2), c32(pal.accent));
 
-                    for (i, ranked) in self.filtered.iter().take(n).enumerate() {
-                        let combo = &self.combos[ranked.index];
+                    for (i, ranked) in self.search.filtered.iter().take(n).enumerate() {
+                        let combo = &self.cache.combos[ranked.index];
                         let row_rect = Rect::from_min_size(
                             pos2(rr.left() + 4.0, rr.top() + 6.0 + i as f32 * ROW_H),
                             vec2(rr.width() - 8.0, ROW_H),
                         );
-                        draw_row(p, &pal, &row_rect, combo, i, i == self.sel);
+                        draw_row(p, &pal, &row_rect, combo, i, i == self.search.sel);
                     }
                     cy += rh + GAP;
                 }
 
-                if !self.today.is_empty() {
-                    draw_today(p, &pal, pos2(cx, cy), cw, &self.today);
+                if !self.cache.today.is_empty() {
+                    draw_today(p, &pal, pos2(cx, cy), cw, &self.cache.today);
                 }
             });
 
@@ -428,7 +440,6 @@ impl eframe::App for App {
 // --- Drawing ---
 
 fn draw_running(p: &egui::Painter, pal: &Palette, r: &Rect, e: &TimeEntry, elapsed: &str, t: f64) {
-    // Background + border
     p.rect_filled(*r, CornerRadius::same(12), c32(pal.success_dim));
     p.rect_stroke(
         *r,
@@ -502,21 +513,9 @@ fn draw_row(
     idx: usize,
     sel: bool,
 ) {
-    let proj_c = if sel {
-        c32(pal.fg_bright)
-    } else {
-        c32(pal.fg_primary)
-    };
-    let task_c = if sel {
-        c32(pal.fg_primary)
-    } else {
-        c32(pal.fg_secondary)
-    };
-    let sep_c = if sel {
-        c32(pal.accent)
-    } else {
-        c32(pal.fg_dim)
-    };
+    let proj_c = if sel { c32(pal.fg_bright) } else { c32(pal.fg_primary) };
+    let task_c = if sel { c32(pal.fg_primary) } else { c32(pal.fg_secondary) };
+    let sep_c = if sel { c32(pal.accent) } else { c32(pal.fg_dim) };
     let cy = r.center().y;
 
     let a = egui::Align2::LEFT_CENTER;
@@ -562,7 +561,6 @@ fn draw_row(
 fn draw_today(p: &egui::Painter, pal: &Palette, start: Pos2, w: f32, entries: &[TimeEntry]) {
     let total: f64 = entries.iter().map(live_hours).sum();
 
-    // Separator
     p.line_segment(
         [pos2(start.x, start.y), pos2(start.x + w, start.y)],
         Stroke::new(1.0, c32(pal.separator)),
@@ -579,7 +577,7 @@ fn draw_today(p: &egui::Painter, pal: &Palette, start: Pos2, w: f32, entries: &[
     p.text(
         pos2(start.x + w - 6.0, hy),
         egui::Align2::RIGHT_CENTER,
-        fmt_hours(total),
+        format_hours(total),
         FontId::proportional(13.0),
         c32(pal.fg_secondary),
     );
@@ -629,7 +627,7 @@ fn draw_today(p: &egui::Painter, pal: &Palette, start: Pos2, w: f32, entries: &[
         p.text(
             pos2(start.x + w - 6.0, cy),
             egui::Align2::RIGHT_CENTER,
-            fmt_hours(hours),
+            format_hours(hours),
             FontId::proportional(14.0),
             c32(pal.fg_dim),
         );
@@ -650,41 +648,4 @@ fn draw_glow(p: &egui::Painter, rect: &Rect, color: Color32, intensity: f32) {
 
 fn c32(c: Color) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
-}
-
-fn open_db() -> Option<Db> {
-    let dir = dirs::data_dir()?.join("harvester");
-    std::fs::create_dir_all(&dir).ok()?;
-    Db::open(&dir.join("harvester.db")).ok()
-}
-
-fn live_hours(e: &TimeEntry) -> f64 {
-    if e.is_running
-        && let Some(ts) = &e.timer_started_at
-        && let Ok(started) = chrono::DateTime::parse_from_rfc3339(ts)
-    {
-        let secs = Local::now()
-            .signed_duration_since(started)
-            .num_seconds()
-            .max(0);
-        return secs as f64 / 3600.0;
-    }
-    e.hours
-}
-
-fn end_from_start(started: &str, hours: f64) -> String {
-    let s = &started[..5.min(started.len())];
-    let parts: Vec<&str> = s.split(':').collect();
-    if parts.len() >= 2
-        && let (Ok(h), Ok(m)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>())
-    {
-        let total_mins = h * 60 + m + (hours * 60.0).round() as u32;
-        return format!("{:02}:{:02}", (total_mins / 60) % 24, total_mins % 60);
-    }
-    s.to_string()
-}
-
-fn fmt_hours(hours: f64) -> String {
-    let m = (hours * 60.0).round() as u32;
-    format!("{}:{:02}", m / 60, m % 60)
 }

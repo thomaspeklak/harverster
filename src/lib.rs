@@ -1,8 +1,10 @@
 pub mod api;
 pub mod credentials;
 pub mod db;
+pub mod format;
 pub mod fuzzy;
 pub mod models;
 pub mod palette;
+pub mod service;
 pub mod spy;
 pub mod user_config;
