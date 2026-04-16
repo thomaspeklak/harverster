@@ -85,3 +85,11 @@ impl Default for Config {
         }
     }
 }
+
+#[derive(Debug, Clone)]
+pub struct SpyEvent {
+    pub id: i64,
+    pub ts: String,
+    pub kind: String,
+    pub payload_json: String,
+}

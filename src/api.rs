@@ -137,6 +137,13 @@ impl HarvestClient {
         Ok(())
     }
 
+    pub fn update_time_entry_notes(&self, id: i64, notes: &str) -> Result<TimeEntry, ApiError> {
+        let body = serde_json::json!({ "notes": notes });
+        let path = format!("/time_entries/{id}");
+        let resp: JsonTimeEntry = self.patch(&path, &body)?.json()?;
+        Ok(json_to_time_entry(&resp))
+    }
+
     pub fn delete_time_entry(&self, id: i64) -> Result<(), ApiError> {
         let url = format!("{}/time_entries/{id}", self.base_url);
         let resp = self
@@ -177,6 +184,24 @@ impl HarvestClient {
         let resp = self
             .client
             .post(&url)
+            .bearer_auth(&self.pat)
+            .header("Harvest-Account-Id", &self.account_id)
+            .header("User-Agent", "Harvester")
+            .json(body)
+            .send()?;
+        check_response(resp)
+    }
+
+    fn patch(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<reqwest::blocking::Response, ApiError> {
+        let url = format!("{}{path}", self.base_url);
+        log::debug!("PATCH {url} body={body}");
+        let resp = self
+            .client
+            .patch(&url)
             .bearer_auth(&self.pat)
             .header("Harvest-Account-Id", &self.account_id)
             .header("User-Agent", "Harvester")

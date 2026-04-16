@@ -3,6 +3,10 @@ name = "harvester"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = []
+wayland-layer-shell = ["dep:gtk", "dep:gtk4-layer-shell"]
+
 [dependencies]
 rusqlite = { version = "0.35", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "rustls-tls"] }
@@ -16,6 +20,9 @@ log = "0.4"
 env_logger = "0.11"
 eframe = "0.31"
 egui = "0.31"
+regex = "1"
+gtk = { package = "gtk4", version = "0.11", optional = true }
+gtk4-layer-shell = { version = "0.8", optional = true }
 
 [[bin]]
 name = "harvester"
@@ -24,3 +31,12 @@ path = "src/bin/harvester.rs"
 [[bin]]
 name = "harvester-cli"
 path = "src/bin/harvester_cli.rs"
+
+[[bin]]
+name = "harvester-spy-notify"
+path = "src/bin/harvester_spy_notify.rs"
+
+[[bin]]
+name = "harvester-spy-notify-wayland"
+path = "src/bin/harvester_spy_notify_wayland.rs"
+required-features = ["wayland-layer-shell"]

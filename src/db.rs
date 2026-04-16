@@ -1,4 +1,5 @@
-use crate::models::{Project, RankedCombo, Task, TimeEntry};
+use crate::models::{Project, RankedCombo, SpyEvent, Task, TimeEntry};
+use crate::spy::types::LinearIssueInfo;
 use rusqlite::{Connection, Result as SqlResult, params};
 use std::path::Path;
 use thiserror::Error;
@@ -100,8 +101,59 @@ impl Db {
              JOIN tasks t ON t.id = te.task_id AND t.project_id = te.project_id
              WHERE p.is_active = 1 AND t.is_active = 1
              GROUP BY te.project_id, te.task_id
-             ORDER BY last_used DESC, use_count DESC;",
+             ORDER BY last_used DESC, use_count DESC;
+
+             CREATE TABLE IF NOT EXISTS spy_events (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 ts TEXT NOT NULL DEFAULT (datetime('now')),
+                 kind TEXT NOT NULL,
+                 payload_json TEXT NOT NULL DEFAULT '{}'
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_spy_events_ts
+                 ON spy_events(ts DESC);
+
+             CREATE TABLE IF NOT EXISTS spy_state (
+                 key TEXT PRIMARY KEY,
+                 value TEXT NOT NULL,
+                 updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+             );
+
+             CREATE TABLE IF NOT EXISTS spy_patterns (
+                 pattern TEXT NOT NULL,
+                 ticket_key TEXT NOT NULL,
+                 hits INTEGER NOT NULL DEFAULT 1,
+                 last_seen TEXT NOT NULL DEFAULT (datetime('now')),
+                 PRIMARY KEY(pattern, ticket_key)
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_spy_patterns_pattern_hits
+                 ON spy_patterns(pattern, hits DESC);
+
+             CREATE TABLE IF NOT EXISTS spy_combo_patterns (
+                 pattern TEXT NOT NULL,
+                 project_id INTEGER NOT NULL,
+                 task_id INTEGER NOT NULL,
+                 hits INTEGER NOT NULL DEFAULT 1,
+                 last_seen TEXT NOT NULL DEFAULT (datetime('now')),
+                 PRIMARY KEY(pattern, project_id, task_id)
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_spy_combo_patterns_pattern_hits
+                 ON spy_combo_patterns(pattern, hits DESC);
+
+             CREATE TABLE IF NOT EXISTS linear_issue_cache (
+                 ticket_key TEXT PRIMARY KEY,
+                 title TEXT,
+                 project_name TEXT,
+                 fetched_at TEXT NOT NULL,
+                 payload_json TEXT NOT NULL DEFAULT '{}'
+             );",
         )?;
+
+        if version < 3 {
+            self.conn.execute_batch("PRAGMA user_version = 3;")?;
+        }
         Ok(())
     }
 
@@ -269,6 +321,190 @@ impl Db {
         self.conn
             .execute("DELETE FROM time_entries WHERE id = ?1", params![id])?;
         Ok(())
+    }
+
+    pub fn prune_spy_events(&self, keep_hours: u64) -> Result<(), DbError> {
+        self.conn.execute(
+            "DELETE FROM spy_events
+             WHERE ts < datetime('now', ?1)",
+            params![format!("-{} hours", keep_hours.max(1))],
+        )?;
+        Ok(())
+    }
+
+    pub fn log_spy_event(&self, kind: &str, payload_json: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO spy_events (ts, kind, payload_json)
+             VALUES (datetime('now'), ?1, ?2)",
+            params![kind, payload_json],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_recent_spy_events(&self, limit: usize) -> Result<Vec<SpyEvent>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, ts, kind, payload_json
+             FROM spy_events
+             ORDER BY id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            Ok(SpyEvent {
+                id: row.get(0)?,
+                ts: row.get(1)?,
+                kind: row.get(2)?,
+                payload_json: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<SqlResult<Vec<_>>>()?)
+    }
+
+    pub fn set_spy_state(&self, key: &str, value: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO spy_state (key, value, updated_at)
+             VALUES (?1, ?2, datetime('now'))
+             ON CONFLICT(key) DO UPDATE
+             SET value = excluded.value,
+                 updated_at = datetime('now')",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_spy_state(&self, key: &str) -> Result<Option<String>, DbError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT value FROM spy_state WHERE key = ?1 LIMIT 1")?;
+        let mut rows = stmt.query_map(params![key], |row| row.get::<_, String>(0))?;
+        match rows.next() {
+            Some(Ok(value)) => Ok(Some(value)),
+            Some(Err(err)) => Err(err.into()),
+            None => Ok(None),
+        }
+    }
+
+    pub fn delete_spy_state(&self, key: &str) -> Result<(), DbError> {
+        self.conn
+            .execute("DELETE FROM spy_state WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
+    pub fn reset_spy_data(&self) -> Result<(), DbError> {
+        self.conn.execute_batch(
+            "DELETE FROM spy_events;
+             DELETE FROM spy_state;
+             DELETE FROM spy_patterns;
+             DELETE FROM spy_combo_patterns;
+             DELETE FROM linear_issue_cache;",
+        )?;
+        Ok(())
+    }
+
+    pub fn record_spy_pattern(&self, pattern: &str, ticket_key: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO spy_patterns (pattern, ticket_key, hits, last_seen)
+             VALUES (?1, ?2, 1, datetime('now'))
+             ON CONFLICT(pattern, ticket_key) DO UPDATE
+             SET hits = hits + 1,
+                 last_seen = datetime('now')",
+            params![pattern, ticket_key],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_spy_combo_pattern(
+        &self,
+        pattern: &str,
+        project_id: i64,
+        task_id: i64,
+    ) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO spy_combo_patterns (pattern, project_id, task_id, hits, last_seen)
+             VALUES (?1, ?2, ?3, 1, datetime('now'))
+             ON CONFLICT(pattern, project_id, task_id) DO UPDATE
+             SET hits = hits + 1,
+                 last_seen = datetime('now')",
+            params![pattern, project_id, task_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_spy_combo_preferences(
+        &self,
+        pattern: &str,
+    ) -> Result<Vec<(i64, i64, i64)>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT project_id, task_id, hits
+             FROM spy_combo_patterns
+             WHERE pattern = ?1
+             ORDER BY hits DESC, last_seen DESC",
+        )?;
+        let rows = stmt.query_map(params![pattern], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        Ok(rows.collect::<SqlResult<Vec<_>>>()?)
+    }
+
+    pub fn best_ticket_for_pattern(&self, pattern: &str) -> Result<Option<String>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT ticket_key
+             FROM spy_patterns
+             WHERE pattern = ?1
+             ORDER BY hits DESC, last_seen DESC
+             LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map(params![pattern], |row| row.get::<_, String>(0))?;
+        match rows.next() {
+            Some(Ok(value)) => Ok(Some(value)),
+            Some(Err(err)) => Err(err.into()),
+            None => Ok(None),
+        }
+    }
+
+    pub fn upsert_linear_issue_cache(&self, info: &LinearIssueInfo) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO linear_issue_cache (ticket_key, title, project_name, fetched_at, payload_json)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(ticket_key) DO UPDATE
+             SET title = excluded.title,
+                 project_name = excluded.project_name,
+                 fetched_at = excluded.fetched_at,
+                 payload_json = excluded.payload_json",
+            params![
+                info.ticket_key,
+                info.title,
+                info.project_name,
+                info.fetched_at,
+                info.payload_json
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_linear_issue_cache(
+        &self,
+        ticket_key: &str,
+    ) -> Result<Option<LinearIssueInfo>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT ticket_key, title, project_name, fetched_at, payload_json
+             FROM linear_issue_cache
+             WHERE ticket_key = ?1
+             LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map(params![ticket_key], |row| {
+            Ok(LinearIssueInfo {
+                ticket_key: row.get(0)?,
+                title: row.get(1)?,
+                project_name: row.get(2)?,
+                fetched_at: row.get(3)?,
+                payload_json: row.get(4)?,
+            })
+        })?;
+        match rows.next() {
+            Some(Ok(value)) => Ok(Some(value)),
+            Some(Err(err)) => Err(err.into()),
+            None => Ok(None),
+        }
     }
 }
 
@@ -602,5 +838,71 @@ mod tests {
         let combos = db.get_all_combos().unwrap();
         assert_eq!(combos.len(), 1);
         assert_eq!(combos[0].project_code, "A");
+    }
+
+    #[test]
+    fn spy_state_roundtrip() {
+        let db = Db::open_memory().unwrap();
+        db.set_spy_state("spy.paused_until", "2026-04-15T20:00:00Z")
+            .unwrap();
+        assert_eq!(
+            db.get_spy_state("spy.paused_until").unwrap(),
+            Some("2026-04-15T20:00:00Z".into())
+        );
+        db.delete_spy_state("spy.paused_until").unwrap();
+        assert_eq!(db.get_spy_state("spy.paused_until").unwrap(), None);
+    }
+
+    #[test]
+    fn spy_pattern_prefers_highest_hits() {
+        let db = Db::open_memory().unwrap();
+        db.record_spy_pattern("kitty coding", "ENG-1").unwrap();
+        db.record_spy_pattern("kitty coding", "ENG-1").unwrap();
+        db.record_spy_pattern("kitty coding", "OPS-2").unwrap();
+
+        assert_eq!(
+            db.best_ticket_for_pattern("kitty coding").unwrap(),
+            Some("ENG-1".into())
+        );
+    }
+
+    #[test]
+    fn spy_combo_pattern_prefers_highest_hits() {
+        let db = Db::open_memory().unwrap();
+        db.record_spy_combo_pattern("kitty work", 10, 20).unwrap();
+        db.record_spy_combo_pattern("kitty work", 10, 20).unwrap();
+        db.record_spy_combo_pattern("kitty work", 11, 22).unwrap();
+
+        let prefs = db.get_spy_combo_preferences("kitty work").unwrap();
+        assert_eq!(prefs.first().copied(), Some((10, 20, 2)));
+    }
+
+    #[test]
+    fn reset_spy_data_clears_learning_and_runtime_tables() {
+        let db = Db::open_memory().unwrap();
+        db.log_spy_event("sample", "{}").unwrap();
+        db.set_spy_state("spy.runtime", "{}").unwrap();
+        db.record_spy_pattern("kitty coding", "ENG-1").unwrap();
+        db.record_spy_combo_pattern("kitty coding", 10, 20).unwrap();
+        db.upsert_linear_issue_cache(&LinearIssueInfo {
+            ticket_key: "ENG-1".into(),
+            title: Some("Test issue".into()),
+            project_name: Some("Core Platform".into()),
+            fetched_at: "2026-04-15T20:00:00Z".into(),
+            payload_json: "{}".into(),
+        })
+        .unwrap();
+
+        db.reset_spy_data().unwrap();
+
+        assert!(db.get_recent_spy_events(10).unwrap().is_empty());
+        assert_eq!(db.get_spy_state("spy.runtime").unwrap(), None);
+        assert_eq!(db.best_ticket_for_pattern("kitty coding").unwrap(), None);
+        assert!(
+            db.get_spy_combo_preferences("kitty coding")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(db.get_linear_issue_cache("ENG-1").unwrap().is_none());
     }
 }
