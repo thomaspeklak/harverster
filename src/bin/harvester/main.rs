@@ -55,6 +55,7 @@ pub(crate) struct App {
     pub(crate) action: ActionState,
     date: NaiveDate,
     pub(crate) first: bool,
+    needs_center: bool,
 }
 
 impl App {
@@ -114,6 +115,7 @@ impl App {
             action: ActionState::default(),
             date,
             first: true,
+            needs_center: true,
         };
         app.reload();
         app.spawn_sync(true);
@@ -290,6 +292,13 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.update_elapsed();
+
+        if self.needs_center
+            && let Some(cmd) = egui::ViewportCommand::center_on_screen(&ctx)
+        {
+            ctx.send_viewport_cmd(cmd);
+            self.needs_center = false;
+        }
 
         // Check if background sync finished
         if let Some(rx) = &self.sync.rx
