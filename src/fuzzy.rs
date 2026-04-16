@@ -79,7 +79,18 @@ fn score_from(token: &[u8], candidate: &[u8], start: usize) -> u32 {
 #[derive(Debug, Clone)]
 pub struct RankedResult {
     pub index: usize,
-    pub score: u32,
+    pub score: f64,
+}
+
+/// Recency-weighted usage bonus for a combo.
+///
+/// `recency_score` is the SQL-computed sum of `exp(-age_days / 7)` across
+/// every time entry. Multiplying by `min(1, use_count / 3)` dampens combos
+/// with only a handful of entries, so a single brand-new booking cannot
+/// leapfrog an established combo.
+fn usage_bonus(combo: &RankedCombo) -> f64 {
+    let confidence = (combo.use_count as f64 / 3.0).min(1.0);
+    combo.recency_score * confidence
 }
 
 /// Filter and rank combos against a query.
@@ -97,8 +108,9 @@ pub fn rank_combos(combos: &[RankedCombo], query: &str, max_results: usize) -> V
             if fuzzy_score == 0 {
                 return None;
             }
-            let usage_bonus = combo.use_count.min(50) as u32;
-            let combined = fuzzy_score * 10 + usage_bonus;
+            // Fuzzy score dominates so that textual match quality still wins;
+            // usage bonus breaks ties between similarly-matching combos.
+            let combined = fuzzy_score as f64 * 10.0 + usage_bonus(combo);
             Some(RankedResult {
                 index: i,
                 score: combined,
@@ -106,7 +118,7 @@ pub fn rank_combos(combos: &[RankedCombo], query: &str, max_results: usize) -> V
         })
         .collect();
 
-    results.sort_by(|a, b| b.score.cmp(&a.score));
+    results.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
     results.truncate(max_results);
     results
 }
@@ -148,5 +160,54 @@ mod tests {
         let s2 = score("exo", "EXO-TBA");
         assert!(s1 > 0);
         assert_eq!(s1, s2);
+    }
+
+    fn combo(code: &str, use_count: i64, recency_score: f64) -> RankedCombo {
+        RankedCombo {
+            project_id: 1,
+            task_id: 1,
+            project_code: code.to_string(),
+            project_name: code.to_string(),
+            client_name: "c".into(),
+            task_name: "t".into(),
+            is_billable: true,
+            use_count,
+            last_used: None,
+            recency_score,
+        }
+    }
+
+    #[test]
+    fn recent_shift_beats_large_older_history() {
+        // A: 30 entries, each 20 days old → sum exp(-20/7) * 30 ≈ 1.77
+        // B: 5 entries today → 5.0
+        let a_recency = 30.0 * (-20.0f64 / 7.0).exp();
+        let b_recency = 5.0;
+        let combos = vec![combo("aaa", 30, a_recency), combo("bbb", 5, b_recency)];
+        let ranked = rank_combos(&combos, "", 10);
+        assert_eq!(ranked[0].index, 1, "recent B should outrank older A");
+    }
+
+    #[test]
+    fn single_booking_cannot_leapfrog_established_combo() {
+        // A: 20 entries, 10 days old → 20 * exp(-10/7) ≈ 4.88
+        // B: 1 entry today, recency = 1.0; dampened by count/3 → 0.33
+        let a_recency = 20.0 * (-10.0f64 / 7.0).exp();
+        let b_recency = 1.0;
+        let combos = vec![combo("aaa", 20, a_recency), combo("bbb", 1, b_recency)];
+        let ranked = rank_combos(&combos, "", 10);
+        assert_eq!(ranked[0].index, 0, "lone recent booking must not beat 20-entry combo");
+    }
+
+    #[test]
+    fn confidence_dampening_scales_with_count() {
+        let c1 = combo("aaa", 1, 3.0);
+        let c2 = combo("bbb", 2, 3.0);
+        let c3 = combo("ccc", 3, 3.0);
+        let c4 = combo("ddd", 10, 3.0);
+        assert!((usage_bonus(&c1) - 1.0).abs() < 1e-9);
+        assert!((usage_bonus(&c2) - 2.0).abs() < 1e-9);
+        assert!((usage_bonus(&c3) - 3.0).abs() < 1e-9);
+        assert!((usage_bonus(&c4) - 3.0).abs() < 1e-9, "bonus saturates past count=3");
     }
 }

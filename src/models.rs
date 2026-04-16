@@ -53,6 +53,9 @@ pub struct RankedCombo {
     pub use_count: i64,
     /// `None` when the combo has never been used (active-but-untouched assignment).
     pub last_used: Option<NaiveDate>,
+    /// Sum of `exp(-age_days / 7)` over every time entry for this combo.
+    /// 0.0 for never-used combos.
+    pub recency_score: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -39,11 +39,11 @@ impl Db {
         // then never-used active assignments at the bottom.
         let mut stmt = self.conn.prepare(
             "SELECT project_id, task_id, project_code, project_name, client_name,
-                    task_name, is_billable, use_count, last_used
+                    task_name, is_billable, use_count, last_used, recency_score
              FROM recent_combos
              UNION ALL
              SELECT p.id, t.id, p.code, p.name, p.client_name,
-                    t.name, p.is_billable, 0, ''
+                    t.name, p.is_billable, 0, '', 0.0
              FROM projects p
              JOIN tasks t ON t.project_id = p.id
              WHERE p.is_active = 1 AND t.is_active = 1
@@ -76,6 +76,7 @@ impl Db {
                 is_billable: row.get(6)?,
                 use_count: row.get(7)?,
                 last_used,
+                recency_score: row.get(9)?,
             })
         })?;
         Ok(rows.collect::<SqlResult<Vec<_>>>()?)

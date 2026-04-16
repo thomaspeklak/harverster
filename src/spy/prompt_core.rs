@@ -312,6 +312,7 @@ mod tests {
             is_billable: true,
             use_count: 1,
             last_used: chrono::NaiveDate::from_ymd_opt(2026, 1, 1),
+            recency_score: 0.0,
         }
     }
 

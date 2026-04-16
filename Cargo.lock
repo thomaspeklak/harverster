@@ -1888,6 +1888,7 @@ dependencies = [
  "env_logger",
  "gtk4",
  "gtk4-layer-shell",
+ "libc",
  "log",
  "regex",
  "reqwest",

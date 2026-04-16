@@ -26,6 +26,7 @@ impl Db {
     pub fn open(path: &Path) -> Result<Self, DbError> {
         let conn = Connection::open(path)?;
         let mut db = Self { conn };
+        db.register_scalar_functions()?;
         db.migrate()?;
         Ok(db)
     }
@@ -33,8 +34,24 @@ impl Db {
     pub fn open_memory() -> Result<Self, DbError> {
         let conn = Connection::open_in_memory()?;
         let mut db = Self { conn };
+        db.register_scalar_functions()?;
         db.migrate()?;
         Ok(db)
+    }
+
+    /// Register math helpers the bundled SQLite build doesn't ship with.
+    fn register_scalar_functions(&self) -> Result<(), DbError> {
+        use rusqlite::functions::FunctionFlags;
+        self.conn.create_scalar_function(
+            "exp",
+            1,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| {
+                let x: f64 = ctx.get(0)?;
+                Ok(x.exp())
+            },
+        )?;
+        Ok(())
     }
 
     /// Run schema migrations.
@@ -42,10 +59,8 @@ impl Db {
     /// Version history:
     ///   v1–v2: Legacy (pre-refactor). v2 was never actually set.
     ///   v3:    Composite PK on tasks + full initial schema (all tables,
-    ///          views, indexes). Existing databases are already at v3.
-    ///
-    /// To add a future migration, append an `if version < 4 { … }` block
-    /// before the final `Ok(())`.
+    ///          views, indexes).
+    ///   v4:    `recent_combos` view gains a `recency_score` column.
     fn migrate(&mut self) -> Result<(), DbError> {
         self.conn
             .execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
@@ -64,7 +79,13 @@ impl Db {
             self.conn.execute_batch("PRAGMA user_version = 3;")?;
         }
 
-        // Future: if version < 4 { … self.conn.execute_batch("PRAGMA user_version = 4;")?; }
+        if version < 4 {
+            // Rebuild `recent_combos` so it exposes `recency_score`.
+            // `apply_base_schema` is idempotent; the `DROP VIEW IF EXISTS`
+            // inside it re-creates the view with the new column.
+            self.apply_base_schema()?;
+            self.conn.execute_batch("PRAGMA user_version = 4;")?;
+        }
 
         Ok(())
     }
@@ -125,13 +146,15 @@ impl Db {
                  te.task_name,
                  p.is_billable,
                  COUNT(*) as use_count,
-                 MAX(te.spent_date) as last_used
+                 MAX(te.spent_date) as last_used,
+                 SUM(exp(-(julianday('now') - julianday(te.spent_date)) / 7.0))
+                     as recency_score
              FROM time_entries te
              JOIN projects p ON p.id = te.project_id
              JOIN tasks t ON t.id = te.task_id AND t.project_id = te.project_id
              WHERE p.is_active = 1 AND t.is_active = 1
              GROUP BY te.project_id, te.task_id
-             ORDER BY last_used DESC, use_count DESC;
+             ORDER BY recency_score DESC, last_used DESC;
 
              CREATE TABLE IF NOT EXISTS spy_events (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,

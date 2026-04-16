@@ -1,6 +1,7 @@
 mod app_state;
 mod painter;
 mod search_bar;
+mod single_instance;
 
 use app_state::{ActionResult, ActionState, DataCache, SearchState, SyncState};
 use painter::{c32, draw_glow, draw_row, draw_running, draw_search_bg, draw_today};
@@ -28,6 +29,12 @@ pub(crate) const MAX_VISIBLE: usize = 7;
 fn main() -> eframe::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("harvester=info"))
         .init();
+
+    if single_instance::signal_existing() {
+        log::info!("Existing harvester instance found; sent SIGTERM and exiting");
+        return Ok(());
+    }
+    let _lock = single_instance::lock();
     log::info!("Starting harvester GUI");
 
     let options = eframe::NativeOptions {
@@ -123,12 +130,15 @@ impl App {
     }
 
     fn reload(&mut self) {
-        if let Some(svc) = &self.service
-            && let Ok((combos, today, running)) = svc.reload(self.date)
-        {
-            self.cache.combos = combos;
-            self.cache.today = today;
-            self.cache.running = running;
+        if let Some(svc) = &self.service {
+            match svc.reload(self.date) {
+                Ok((combos, today, running)) => {
+                    self.cache.combos = combos;
+                    self.cache.today = today;
+                    self.cache.running = running;
+                }
+                Err(e) => log::error!("reload failed: {e}"),
+            }
         }
         self.rerank();
     }
