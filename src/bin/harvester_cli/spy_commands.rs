@@ -176,10 +176,10 @@ fn cmd_spy_logs(args: &[String]) {
             if let Some(value) = args.get(1)
                 && let Ok(parsed) = value.parse::<usize>()
             {
-                limit = parsed.max(1).min(500);
+                limit = parsed.clamp(1, 500);
             }
         } else if let Ok(parsed) = first.parse::<usize>() {
-            limit = parsed.max(1).min(500);
+            limit = parsed.clamp(1, 500);
         }
     }
 

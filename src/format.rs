@@ -15,14 +15,12 @@ pub fn format_time_entry_label(entry: &TimeEntry) -> String {
 /// on parse failure. With chrono types we either have a `DateTime<Utc>` or we
 /// don't — no parse step, no silent fallback.
 pub fn live_hours(e: &TimeEntry) -> f64 {
-    if e.is_running {
-        if let Some(started) = e.timer_started_at {
-            let secs = Local::now()
-                .signed_duration_since(started)
-                .num_seconds()
-                .max(0);
-            return secs as f64 / 3600.0;
-        }
+    if e.is_running && let Some(started) = e.timer_started_at {
+        let secs = Local::now()
+            .signed_duration_since(started)
+            .num_seconds()
+            .max(0);
+        return secs as f64 / 3600.0;
     }
     e.hours
 }

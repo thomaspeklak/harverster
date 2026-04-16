@@ -41,7 +41,7 @@ fn summarize_suggestions(suggestions: &[MatchCandidate]) -> String {
     suggestions
         .iter()
         .take(3)
-        .map(|c| actions::format_candidate_label(c))
+        .map(actions::format_candidate_label)
         .collect::<Vec<_>>()
         .join(" | ")
 }

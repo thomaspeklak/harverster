@@ -117,11 +117,11 @@ fn perform_housekeeping(
         state.last_prune = Instant::now();
     }
 
-    if let Some(client) = api {
-        if state.last_sync.elapsed() >= state.sync_interval {
-            sync_today(client, db);
-            state.last_sync = Instant::now();
-        }
+    if let Some(client) = api
+        && state.last_sync.elapsed() >= state.sync_interval
+    {
+        sync_today(client, db);
+        state.last_sync = Instant::now();
     }
 }
 
@@ -192,6 +192,7 @@ fn observe_and_infer(
     (sample, inference, stable_for_seconds)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn detect_and_notify(
     spy_cfg: &SpySettings,
     hints: &crate::user_config::SpyHints,
@@ -204,6 +205,7 @@ fn detect_and_notify(
     now: DateTime<Utc>,
     state: &DaemonState,
 ) {
+    // Each parameter represents a distinct aspect of daemon state (config, db, inference, activity, timers).
     let ignored = is_ignored_app(&sample.focus, &hints.ignored_apps);
 
     let mismatch = if paused || ignored {
@@ -268,6 +270,7 @@ fn check_pause(db: &Db, now: DateTime<Utc>) -> SpyResult<bool> {
     Ok(paused_until.is_some_and(|until| until > now))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_mismatch_report(
     db: &Db,
     inference: &crate::spy::types::TicketInference,
@@ -278,6 +281,7 @@ fn build_mismatch_report(
     stable_threshold: i64,
     linear_project_map: &[(String, String)],
 ) -> Option<MismatchReport> {
+    // Each parameter is necessary: database, inference, timing, and matching logic.
     if stable_for_seconds < stable_threshold {
         return None;
     }

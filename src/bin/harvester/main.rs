@@ -121,12 +121,12 @@ impl App {
     }
 
     fn reload(&mut self) {
-        if let Some(svc) = &self.service {
-            if let Ok((combos, today, running)) = svc.reload(self.date) {
-                self.cache.combos = combos;
-                self.cache.today = today;
-                self.cache.running = running;
-            }
+        if let Some(svc) = &self.service
+            && let Ok((combos, today, running)) = svc.reload(self.date)
+        {
+            self.cache.combos = combos;
+            self.cache.today = today;
+            self.cache.running = running;
         }
         self.rerank();
     }
