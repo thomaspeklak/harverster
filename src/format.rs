@@ -1,6 +1,14 @@
 use crate::models::TimeEntry;
 use chrono::Local;
 
+pub fn format_time_entry_label(entry: &TimeEntry) -> String {
+    if entry.project_code.trim().is_empty() {
+        format!("{} > {}", entry.project_name, entry.task_name)
+    } else {
+        format!("{} > {}", entry.project_code, entry.task_name)
+    }
+}
+
 pub fn live_hours(e: &TimeEntry) -> f64 {
     if e.is_running {
         if let Some(ts) = &e.timer_started_at {

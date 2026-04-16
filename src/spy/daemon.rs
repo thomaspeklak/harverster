@@ -1,6 +1,7 @@
 use crate::api::HarvestClient;
 use crate::credentials;
 use crate::db::Db;
+use crate::format;
 use crate::models::TimeEntry;
 use crate::spy::hyprland;
 use crate::spy::inference;
@@ -33,7 +34,7 @@ struct DaemonState {
     sticky_until: Option<DateTime<Utc>>,
     last_sync: Instant,
     sync_interval: Duration,
-    prune_counter: u32,
+    last_prune: Instant,
 }
 
 impl DaemonState {
@@ -45,7 +46,7 @@ impl DaemonState {
             sticky_until: None,
             last_sync: Instant::now() - Duration::from_secs(sync_seconds),
             sync_interval: Duration::from_secs(sync_seconds),
-            prune_counter: 0,
+            last_prune: Instant::now(),
         }
     }
 }
@@ -79,9 +80,9 @@ fn run_tick(
     let now = Utc::now();
 
     // Periodic prune of old events
-    state.prune_counter = state.prune_counter.wrapping_add(1);
-    if state.prune_counter % 60 == 1 {
+    if state.last_prune.elapsed() >= Duration::from_secs(spy_cfg.poll_seconds * 60) {
         let _ = db.prune_spy_events(SPY_EVENT_RETENTION_HOURS);
+        state.last_prune = Instant::now();
     }
 
     // Pause management
@@ -257,7 +258,7 @@ fn build_mismatch_report(
                     stable_for_seconds,
                     ticket_key: Some(ticket),
                     running_entry_id: Some(entry.id),
-                    running_label: Some(format_running_label(entry)),
+                    running_label: Some(format::format_time_entry_label(entry)),
                     note_contains_ticket: false,
                     suggestions: matcher::top_candidates(
                         db,
@@ -374,11 +375,4 @@ fn parse_rfc3339_utc(raw: &str) -> Option<DateTime<Utc>> {
         .ok()
 }
 
-fn format_running_label(entry: &TimeEntry) -> String {
-    if entry.project_code.trim().is_empty() {
-        format!("{} > {}", entry.project_name, entry.task_name)
-    } else {
-        format!("{} > {}", entry.project_code, entry.task_name)
-    }
-}
 

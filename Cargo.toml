@@ -26,11 +26,11 @@ gtk4-layer-shell = { version = "0.8", optional = true }
 
 [[bin]]
 name = "harvester"
-path = "src/bin/harvester.rs"
+path = "src/bin/harvester/main.rs"
 
 [[bin]]
 name = "harvester-cli"
-path = "src/bin/harvester_cli.rs"
+path = "src/bin/harvester_cli/main.rs"
 
 [[bin]]
 name = "harvester-spy-notify"

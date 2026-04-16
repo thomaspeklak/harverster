@@ -53,12 +53,19 @@ impl HarvestService {
             .create_time_entry(project_id, task_id, date, Some(&now), note)?;
         let _ = self.db.clear_running_flags();
         self.db.upsert_time_entry(&entry)?;
+        log::info!(
+            "Started timer: {} > {} (entry {})",
+            entry.project_code,
+            entry.task_name,
+            entry.id
+        );
         Ok(entry)
     }
 
     pub fn stop_timer(&self, entry_id: i64) -> Result<(), ServiceError> {
         self.client.stop_time_entry(entry_id)?;
         self.db.clear_running_flags()?;
+        log::info!("Stopped timer: entry {entry_id}");
         Ok(())
     }
 
