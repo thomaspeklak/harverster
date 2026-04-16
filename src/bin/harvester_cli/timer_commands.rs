@@ -31,13 +31,13 @@ pub fn cmd_today() {
         let hours = live_hours(e);
         let time_range = match (&e.started_time, &e.ended_time) {
             (Some(s), Some(end)) => {
-                format!("{}-{}", &s[..5.min(s.len())], &end[..5.min(end.len())])
+                format!("{}-{}", truncate_chars(s, 5), truncate_chars(end, 5))
             }
             (Some(s), None) if !e.is_running && hours > 0.0 => {
                 let end = end_from_start(s, hours);
-                format!("{}-{}", &s[..5.min(s.len())], end)
+                format!("{}-{}", truncate_chars(s, 5), end)
             }
-            (Some(s), None) => format!("{}-..", &s[..5.min(s.len())]),
+            (Some(s), None) => format!("{}-..", truncate_chars(s, 5)),
             _ => "     ".to_string(),
         };
         let running = if e.is_running { " *" } else { "" };
@@ -173,8 +173,34 @@ pub fn notify_previous_task(entry: &TimeEntry) {
     }
 }
 
+/// Truncate `s` to at most `max_chars` Unicode scalar values.
+/// Unlike byte-index slicing, this is safe for multi-byte UTF-8 strings.
+fn truncate_chars(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        Some((idx, _)) => &s[..idx],
+        None => s,
+    }
+}
+
+/// Escape a string for use inside an AppleScript double-quoted string literal.
+///
+/// We escape `\` and `"` (the characters that would break the literal), then
+/// strip any ASCII control characters (U+0000–U+001F, U+007F).  Harvest
+/// project/task names coming from the API are extremely unlikely to contain
+/// control chars, so stripping is safer and simpler than building a full
+/// `& return & tab &` concatenation chain.
 fn escape_applescript(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('"', "\\\"")
+    value
+        .chars()
+        .filter(|c| !c.is_ascii_control())
+        .fold(String::with_capacity(value.len()), |mut acc, c| {
+            match c {
+                '\\' => acc.push_str("\\\\"),
+                '"' => acc.push_str("\\\""),
+                _ => acc.push(c),
+            }
+            acc
+        })
 }
 
 #[cfg(test)]
@@ -218,5 +244,55 @@ mod tests {
         ];
         let chosen = select_resume_target(recent, Some(5)).unwrap();
         assert_eq!(chosen.id, 4);
+    }
+
+    // --- truncate_chars tests ---
+
+    #[test]
+    fn truncate_chars_ascii_longer_than_max() {
+        assert_eq!(truncate_chars("09:00", 5), "09:00");
+        assert_eq!(truncate_chars("09:00:00", 5), "09:00");
+    }
+
+    #[test]
+    fn truncate_chars_shorter_than_max_returns_whole_string() {
+        assert_eq!(truncate_chars("hi", 5), "hi");
+        assert_eq!(truncate_chars("", 5), "");
+    }
+
+    #[test]
+    fn truncate_chars_multibyte_utf8_boundary() {
+        // Each of these chars is 2+ bytes in UTF-8.
+        let s = "09:🕐0"; // byte-len > 5, char-len == 5
+        assert_eq!(truncate_chars(s, 5), s); // exactly 5 chars → full string
+        let s2 = "🕐🕑🕒🕓🕔extra";
+        assert_eq!(truncate_chars(s2, 5), "🕐🕑🕒🕓🕔");
+    }
+
+    // --- escape_applescript tests ---
+
+    #[test]
+    fn escape_applescript_plain_string() {
+        assert_eq!(escape_applescript("Hello World"), "Hello World");
+    }
+
+    #[test]
+    fn escape_applescript_embedded_double_quote() {
+        assert_eq!(escape_applescript(r#"say "hi""#), r#"say \"hi\""#);
+    }
+
+    #[test]
+    fn escape_applescript_embedded_backslash() {
+        assert_eq!(escape_applescript(r"a\b"), r"a\\b");
+    }
+
+    #[test]
+    fn escape_applescript_newline_is_stripped() {
+        assert_eq!(escape_applescript("line1\nline2"), "line1line2");
+    }
+
+    #[test]
+    fn escape_applescript_tab_is_stripped() {
+        assert_eq!(escape_applescript("a\tb"), "ab");
     }
 }
