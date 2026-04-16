@@ -303,7 +303,7 @@ mod tests {
             task_name: task.to_string(),
             is_billable: true,
             use_count: 1,
-            last_used: "2026-01-01".to_string(),
+            last_used: chrono::NaiveDate::from_ymd_opt(2026, 1, 1),
         }
     }
 

@@ -1,5 +1,13 @@
 use super::*;
 use crate::spy::types::SpyStateKey;
+use chrono::{DateTime, NaiveDateTime, Utc};
+
+fn parse_sqlite_or_rfc3339_utc(raw: &str) -> Result<DateTime<Utc>, chrono::ParseError> {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
+        return Ok(dt.with_timezone(&Utc));
+    }
+    NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S").map(|ndt| ndt.and_utc())
+}
 
 impl Db {
     pub fn prune_spy_events(&self, keep_hours: u64) -> Result<(), DbError> {
@@ -44,9 +52,20 @@ impl Db {
              LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit as i64], |row| {
+            let raw_ts: String = row.get(1)?;
+            // Why: SQLite's `datetime('now')` writes "YYYY-MM-DD HH:MM:SS" (no tz);
+            // parse that as naive UTC. Also tolerate RFC3339 in case future writes
+            // use a different format.
+            let ts = parse_sqlite_or_rfc3339_utc(&raw_ts).map_err(|err| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    1,
+                    rusqlite::types::Type::Text,
+                    Box::new(err),
+                )
+            })?;
             Ok(SpyEvent {
                 id: row.get(0)?,
-                ts: row.get(1)?,
+                ts,
                 kind: row.get(2)?,
                 payload_json: row.get(3)?,
             })

@@ -1,5 +1,5 @@
 use egui::{Color32, CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
-use harvester::format::{end_from_start, format_hours, live_hours};
+use harvester::format::{end_from_start, format_hm, format_hours, live_hours};
 use harvester::models::{RankedCombo, TimeEntry};
 use harvester::palette::{Color, Palette};
 
@@ -164,15 +164,13 @@ pub fn draw_today(
     for (i, e) in entries.iter().enumerate() {
         let cy = start.y + 30.0 + i as f32 * TODAY_ROW_H + TODAY_ROW_H / 2.0;
         let hours = live_hours(e);
-        let tr = match (&e.started_time, &e.ended_time) {
-            (Some(s), Some(end)) => {
-                format!("{}-{}", truncate_chars(s, 5), truncate_chars(end, 5))
-            }
+        let tr = match (e.started_time, e.ended_time) {
+            (Some(s), Some(end)) => format!("{}-{}", format_hm(s), format_hm(end)),
             (Some(s), None) if !e.is_running && hours > 0.0 => {
                 let end = end_from_start(s, hours);
-                format!("{}-{}", truncate_chars(s, 5), end)
+                format!("{}-{}", format_hm(s), format_hm(end))
             }
-            (Some(s), None) => format!("{}-..", truncate_chars(s, 5)),
+            (Some(s), None) => format!("{}-..", format_hm(s)),
             _ => String::new(),
         };
         p.text(
@@ -227,38 +225,3 @@ pub fn c32(c: Color) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
 }
 
-/// Truncate `s` to at most `max_chars` Unicode scalar values.
-/// Unlike byte-index slicing, this is safe for multi-byte UTF-8 strings.
-fn truncate_chars(s: &str, max_chars: usize) -> &str {
-    match s.char_indices().nth(max_chars) {
-        Some((idx, _)) => &s[..idx],
-        None => s,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::truncate_chars;
-
-    #[test]
-    fn truncate_chars_ascii_longer_than_max() {
-        assert_eq!(truncate_chars("09:00", 5), "09:00");
-        assert_eq!(truncate_chars("09:00:00", 5), "09:00");
-    }
-
-    #[test]
-    fn truncate_chars_shorter_than_max_returns_whole_string() {
-        assert_eq!(truncate_chars("hi", 5), "hi");
-        assert_eq!(truncate_chars("", 5), "");
-    }
-
-    #[test]
-    fn truncate_chars_multibyte_utf8_boundary() {
-        // emoji are 4 bytes each; byte-slicing at index 5 would panic here
-        let s = "🕐🕑🕒🕓🕔extra";
-        assert_eq!(truncate_chars(s, 5), "🕐🕑🕒🕓🕔");
-        // exactly max_chars → returns the full string unchanged
-        let s2 = "🕐🕑🕒🕓🕔";
-        assert_eq!(truncate_chars(s2, 5), s2);
-    }
-}

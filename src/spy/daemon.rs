@@ -401,11 +401,11 @@ fn is_ignored_app(focus: &FocusContext, ignored_apps: &[String]) -> bool {
 }
 
 fn sync_today(client: &HarvestClient, db: &Db) {
-    let today = Local::now().format("%Y-%m-%d").to_string();
+    let today = Local::now().date_naive();
     if db.clear_running_flags().is_err() {
         return;
     }
-    match client.fetch_time_entries(&today, &today) {
+    match client.fetch_time_entries(today, today) {
         Ok(entries) => {
             for entry in &entries {
                 if let Err(err) = db.upsert_time_entry(entry) {

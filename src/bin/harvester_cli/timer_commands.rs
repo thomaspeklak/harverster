@@ -1,6 +1,10 @@
 use chrono::Local;
+#[cfg(test)]
+use chrono::NaiveDate;
 use harvester::cli::load_service_or_exit;
-use harvester::format::{end_from_start, format_elapsed, format_hours, format_time_entry_label, live_hours};
+use harvester::format::{
+    end_from_start, format_elapsed, format_hm, format_hours, format_time_entry_label, live_hours,
+};
 use harvester::fuzzy;
 use harvester::models::TimeEntry;
 use std::process::Command;
@@ -9,7 +13,7 @@ pub fn cmd_status() {
     let svc = load_service_or_exit();
     match svc.running_entry() {
         Ok(Some(e)) => {
-            let elapsed = format_elapsed(&e.timer_started_at);
+            let elapsed = format_elapsed(e.timer_started_at);
             println!("Running: {} > {} [{elapsed}]", e.project_code, e.task_name);
         }
         _ => println!("No timer running"),
@@ -18,8 +22,8 @@ pub fn cmd_status() {
 
 pub fn cmd_today() {
     let svc = load_service_or_exit();
-    let today = Local::now().format("%Y-%m-%d").to_string();
-    let entries = svc.today_entries(&today).unwrap_or_default();
+    let today = Local::now().date_naive();
+    let entries = svc.today_entries(today).unwrap_or_default();
 
     if entries.is_empty() {
         println!("No entries today");
@@ -29,15 +33,13 @@ pub fn cmd_today() {
     let mut total = 0.0;
     for e in &entries {
         let hours = live_hours(e);
-        let time_range = match (&e.started_time, &e.ended_time) {
-            (Some(s), Some(end)) => {
-                format!("{}-{}", truncate_chars(s, 5), truncate_chars(end, 5))
-            }
+        let time_range = match (e.started_time, e.ended_time) {
+            (Some(s), Some(end)) => format!("{}-{}", format_hm(s), format_hm(end)),
             (Some(s), None) if !e.is_running && hours > 0.0 => {
                 let end = end_from_start(s, hours);
-                format!("{}-{}", truncate_chars(s, 5), end)
+                format!("{}-{}", format_hm(s), format_hm(end))
             }
-            (Some(s), None) => format!("{}-..", truncate_chars(s, 5)),
+            (Some(s), None) => format!("{}-..", format_hm(s)),
             _ => "     ".to_string(),
         };
         let running = if e.is_running { " *" } else { "" };
@@ -71,9 +73,9 @@ pub fn cmd_start(query_parts: &[String]) {
     }
 
     let best = &combos[ranked[0].index];
-    let today = Local::now().format("%Y-%m-%d").to_string();
+    let today = Local::now().date_naive();
 
-    match svc.start_timer(best.project_id, best.task_id, &today, "") {
+    match svc.start_timer(best.project_id, best.task_id, today, "") {
         Ok(_entry) => {
             println!("Started: {} > {}", best.project_code, best.task_name);
         }
@@ -88,10 +90,10 @@ pub fn cmd_stop() {
     let svc = load_service_or_exit();
     match svc.running_entry() {
         Ok(Some(e)) => {
-            let today = Local::now().format("%Y-%m-%d").to_string();
+            let today = Local::now().date_naive();
             match svc.stop_timer(e.id) {
                 Ok(()) => {
-                    let _ = svc.sync_today(&today);
+                    let _ = svc.sync_today(today);
                     println!("Stopped: {} > {}", e.project_code, e.task_name);
                 }
                 Err(err) => {
@@ -106,13 +108,11 @@ pub fn cmd_stop() {
 
 pub fn cmd_sync() {
     let svc = load_service_or_exit();
-    let today = Local::now().format("%Y-%m-%d").to_string();
-    let thirty_ago = (Local::now() - chrono::Duration::days(30))
-        .format("%Y-%m-%d")
-        .to_string();
+    let today = Local::now().date_naive();
+    let thirty_ago = (Local::now() - chrono::Duration::days(30)).date_naive();
 
     print!("Syncing projects and time entries... ");
-    match svc.sync_full(&thirty_ago, &today) {
+    match svc.sync_full(thirty_ago, today) {
         Ok(()) => println!("ok"),
         Err(e) => println!("error: {e}"),
     }
@@ -131,9 +131,9 @@ pub fn cmd_resume_last() {
         std::process::exit(1);
     };
 
-    let today = Local::now().format("%Y-%m-%d").to_string();
+    let today = Local::now().date_naive();
 
-    match svc.start_timer(target.project_id, target.task_id, &today, "") {
+    match svc.start_timer(target.project_id, target.task_id, today, "") {
         Ok(_entry) => {
             notify_previous_task(&target);
             println!("Resumed: {}", format_time_entry_label(&target));
@@ -173,15 +173,6 @@ pub fn notify_previous_task(entry: &TimeEntry) {
     }
 }
 
-/// Truncate `s` to at most `max_chars` Unicode scalar values.
-/// Unlike byte-index slicing, this is safe for multi-byte UTF-8 strings.
-fn truncate_chars(s: &str, max_chars: usize) -> &str {
-    match s.char_indices().nth(max_chars) {
-        Some((idx, _)) => &s[..idx],
-        None => s,
-    }
-}
-
 /// Escape a string for use inside an AppleScript double-quoted string literal.
 ///
 /// We escape `\` and `"` (the characters that would break the literal), then
@@ -212,9 +203,9 @@ mod tests {
             id,
             project_id: 1,
             task_id: 1,
-            spent_date: "2026-04-15".into(),
-            started_time: Some("09:00".into()),
-            ended_time: Some("10:00".into()),
+            spent_date: NaiveDate::from_ymd_opt(2026, 4, 15).unwrap(),
+            started_time: Some(chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap()),
+            ended_time: Some(chrono::NaiveTime::from_hms_opt(10, 0, 0).unwrap()),
             hours: 1.0,
             notes: String::new(),
             is_running: false,
@@ -244,29 +235,6 @@ mod tests {
         ];
         let chosen = select_resume_target(recent, Some(5)).unwrap();
         assert_eq!(chosen.id, 4);
-    }
-
-    // --- truncate_chars tests ---
-
-    #[test]
-    fn truncate_chars_ascii_longer_than_max() {
-        assert_eq!(truncate_chars("09:00", 5), "09:00");
-        assert_eq!(truncate_chars("09:00:00", 5), "09:00");
-    }
-
-    #[test]
-    fn truncate_chars_shorter_than_max_returns_whole_string() {
-        assert_eq!(truncate_chars("hi", 5), "hi");
-        assert_eq!(truncate_chars("", 5), "");
-    }
-
-    #[test]
-    fn truncate_chars_multibyte_utf8_boundary() {
-        // Each of these chars is 2+ bytes in UTF-8.
-        let s = "09:🕐0"; // byte-len > 5, char-len == 5
-        assert_eq!(truncate_chars(s, 5), s); // exactly 5 chars → full string
-        let s2 = "🕐🕑🕒🕓🕔extra";
-        assert_eq!(truncate_chars(s2, 5), "🕐🕑🕒🕓🕔");
     }
 
     // --- escape_applescript tests ---

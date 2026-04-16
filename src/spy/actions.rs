@@ -110,15 +110,15 @@ pub fn apply_candidate(
         db.clear_running_flags()?;
     }
 
-    let today = Local::now().format("%Y-%m-%d").to_string();
-    let now = Local::now().format("%H:%M").to_string();
+    let today = Local::now().date_naive();
+    let now = Local::now().time();
     let notes = ticket.unwrap_or("");
 
     let created = client.create_time_entry(
         candidate.project_id,
         candidate.task_id,
-        &today,
-        Some(&now),
+        today,
+        Some(now),
         notes,
     )?;
 

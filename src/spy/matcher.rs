@@ -2,7 +2,7 @@ use crate::db::Db;
 use crate::fuzzy;
 use crate::spy::inference::ticket_prefix;
 use crate::spy::types::{MatchCandidate, TicketInference};
-use chrono::{Local, NaiveDate};
+use chrono::Local;
 use std::collections::HashMap;
 
 // Scoring weights for ranking Harvest task suggestions.
@@ -54,9 +54,7 @@ pub fn top_candidates(
                 reasons.push(format!("usage:{}", combo.use_count));
             }
 
-            if !combo.last_used.trim().is_empty()
-                && let Ok(last_used) = NaiveDate::parse_from_str(&combo.last_used, "%Y-%m-%d")
-            {
+            if let Some(last_used) = combo.last_used {
                 let age_days = now.signed_duration_since(last_used).num_days();
                 if age_days <= 1 {
                     score += SCORE_RECENT_TODAY;
@@ -163,7 +161,14 @@ mod tests {
         }
     }
 
-    fn seed_combo(db: &Db, project_id: i64, task_id: i64, project_code: &str, last_used: &str, use_count: i64) {
+    fn seed_combo(
+        db: &Db,
+        project_id: i64,
+        task_id: i64,
+        project_code: &str,
+        last_used: chrono::NaiveDate,
+        use_count: i64,
+    ) {
         db.upsert_project(&crate::models::Project {
             id: project_id,
             client_id: 1,
@@ -186,7 +191,7 @@ mod tests {
                 id: project_id * 1000 + task_id * 100 + i,
                 project_id,
                 task_id,
-                spent_date: last_used.to_string(),
+                spent_date: last_used,
                 started_time: None,
                 ended_time: None,
                 hours: 1.0,
@@ -205,10 +210,10 @@ mod tests {
     #[test]
     fn recent_combo_scores_higher_than_old() {
         let db = Db::open_memory().unwrap();
-        let today = Local::now().date_naive().to_string();
-        let old = "2025-01-01";
+        let today = Local::now().date_naive();
+        let old = chrono::NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
 
-        seed_combo(&db, 1, 10, "NEW", &today, 1);
+        seed_combo(&db, 1, 10, "NEW", today, 1);
         seed_combo(&db, 2, 20, "OLD", old, 1);
 
         let inference = make_inference(None);
@@ -222,10 +227,10 @@ mod tests {
     #[test]
     fn project_code_match_boosts_score() {
         let db = Db::open_memory().unwrap();
-        let today = Local::now().date_naive().to_string();
+        let today = Local::now().date_naive();
 
-        seed_combo(&db, 1, 10, "ENG", &today, 1);
-        seed_combo(&db, 2, 20, "MKT", &today, 1);
+        seed_combo(&db, 1, 10, "ENG", today, 1);
+        seed_combo(&db, 2, 20, "MKT", today, 1);
 
         let inference = make_inference(Some("ENG-123"));
         let candidates = top_candidates(&db, &inference, "context", &[], 5);
@@ -238,10 +243,10 @@ mod tests {
     #[test]
     fn learned_context_scores_highest() {
         let db = Db::open_memory().unwrap();
-        let today = Local::now().date_naive().to_string();
+        let today = Local::now().date_naive();
 
-        seed_combo(&db, 1, 10, "ENG", &today, 5);
-        seed_combo(&db, 2, 20, "MKT", &today, 5);
+        seed_combo(&db, 1, 10, "ENG", today, 5);
+        seed_combo(&db, 2, 20, "MKT", today, 5);
         db.record_spy_combo_pattern("my-context", 1, 10).unwrap();
 
         let inference = make_inference(None);

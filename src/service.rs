@@ -1,7 +1,7 @@
 use crate::api::{ApiError, HarvestClient};
 use crate::db::{Db, DbError};
 use crate::models::{Config, RankedCombo, TimeEntry};
-use chrono::Local;
+use chrono::{Local, NaiveDate};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -41,7 +41,7 @@ impl HarvestService {
         self.db.get_running_entry()
     }
 
-    pub fn today_entries(&self, date: &str) -> Result<Vec<TimeEntry>, DbError> {
+    pub fn today_entries(&self, date: NaiveDate) -> Result<Vec<TimeEntry>, DbError> {
         self.db.get_today_entries(date)
     }
 
@@ -57,15 +57,15 @@ impl HarvestService {
         &self,
         project_id: i64,
         task_id: i64,
-        date: &str,
+        date: NaiveDate,
         note: &str,
     ) -> Result<TimeEntry, ServiceError> {
-        let now = Local::now().format("%H:%M").to_string();
+        let now = Local::now().time();
         // The API call is the source of truth: do it first. If it fails, no
         // local state has changed and we propagate the error normally.
         let entry = self
             .client
-            .create_time_entry(project_id, task_id, date, Some(&now), note)?;
+            .create_time_entry(project_id, task_id, date, Some(now), note)?;
 
         // Why: clearing running flags is a local-only invariant (only one
         // running timer). If this fails, the next upsert (or the next sync)
@@ -88,9 +88,6 @@ impl HarvestService {
                 Ok(entry)
             }
             Err(err) => {
-                // The API succeeded; only the local persist failed. Surface a
-                // partial-success error so callers can distinguish this from a
-                // total failure. Local state will be reconciled on next sync.
                 log::error!(
                     "start_timer: API created entry {} but local upsert failed after retry: {err}. \
                      Local DB will be reconciled on next sync.",
@@ -104,9 +101,7 @@ impl HarvestService {
         }
     }
 
-    /// Try to upsert the time entry, retrying once on failure to absorb
-    /// transient errors (e.g. SQLite lock contention). On the second failure
-    /// the underlying `DbError` is returned for the caller to handle.
+    /// Retries upsert once to absorb transient SQLite lock contention.
     fn persist_entry_with_retry(&self, entry: &TimeEntry) -> Result<(), DbError> {
         match self.db.upsert_time_entry(entry) {
             Ok(()) => Ok(()),
@@ -127,7 +122,7 @@ impl HarvestService {
         Ok(())
     }
 
-    pub fn resume_last(&self, date: &str) -> Result<Option<TimeEntry>, ServiceError> {
+    pub fn resume_last(&self, date: NaiveDate) -> Result<Option<TimeEntry>, ServiceError> {
         let running_id = self.db.get_running_entry()?.map(|e| e.id);
         let recent = self.db.get_recent_entries(20)?;
         let target = match running_id {
@@ -142,7 +137,7 @@ impl HarvestService {
     }
 
     /// Sync today's time entries only (lightweight, used by background threads).
-    pub fn sync_today(&self, date: &str) -> Result<(), ServiceError> {
+    pub fn sync_today(&self, date: NaiveDate) -> Result<(), ServiceError> {
         let _ = self.db.clear_running_flags();
         let entries = self.client.fetch_time_entries(date, date)?;
         for entry in &entries {
@@ -154,7 +149,7 @@ impl HarvestService {
     }
 
     /// Full sync: project assignments + time entries for date range.
-    pub fn sync_full(&self, from: &str, to: &str) -> Result<(), ServiceError> {
+    pub fn sync_full(&self, from: NaiveDate, to: NaiveDate) -> Result<(), ServiceError> {
         // Fetch everything (pure HTTP, no DB writes yet)
         let assignments = self.client.fetch_project_assignments()?;
         let entries = self.client.fetch_time_entries(from, to)?;
@@ -183,7 +178,7 @@ impl HarvestService {
 
     pub fn reload(
         &self,
-        date: &str,
+        date: NaiveDate,
     ) -> Result<(Vec<RankedCombo>, Vec<TimeEntry>, Option<TimeEntry>), DbError> {
         let combos = self.db.get_all_combos()?;
         let today = self.db.get_today_entries(date)?;
@@ -203,6 +198,7 @@ pub fn open_db() -> Option<Db> {
 mod tests {
     use super::*;
     use crate::models::{Project, Task};
+    use chrono::{NaiveTime, TimeZone};
 
     fn make_service_with_db(db: Db) -> HarvestService {
         // We intentionally never invoke `client` in these tests; only the DB
@@ -221,13 +217,13 @@ mod tests {
             id,
             project_id,
             task_id,
-            spent_date: "2026-04-16".into(),
-            started_time: Some("09:00".into()),
+            spent_date: NaiveDate::from_ymd_opt(2026, 4, 16).unwrap(),
+            started_time: Some(NaiveTime::from_hms_opt(9, 0, 0).unwrap()),
             ended_time: None,
             hours: 0.0,
             notes: String::new(),
             is_running: true,
-            timer_started_at: Some("2026-04-16T09:00:00Z".into()),
+            timer_started_at: Some(chrono::Utc.with_ymd_and_hms(2026, 4, 16, 9, 0, 0).unwrap()),
             project_code: "ACM-W".into(),
             project_name: "Widget".into(),
             client_name: "Acme".into(),

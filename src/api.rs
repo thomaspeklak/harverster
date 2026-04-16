@@ -1,4 +1,5 @@
-use crate::models::{Config, Project, Task, TimeEntry, User};
+use crate::models::{harvest_time_format, Config, Project, Task, TimeEntry, User};
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use reqwest::blocking::Client;
 use reqwest::Method;
 use serde::Deserialize;
@@ -74,13 +75,15 @@ impl HarvestClient {
     /// Fetch time entries for a date range (paginated). Pure HTTP — no DB writes.
     pub fn fetch_time_entries(
         &self,
-        from: &str,
-        to: &str,
+        from: NaiveDate,
+        to: NaiveDate,
     ) -> Result<Vec<TimeEntry>, ApiError> {
         let mut result = Vec::new();
+        let from_s = from.to_string();
+        let to_s = to.to_string();
         self.paginate::<TimeEntriesPage, _>(
             "/time_entries",
-            &[("from", from), ("to", to)],
+            &[("from", from_s.as_str()), ("to", to_s.as_str())],
             |resp| {
                 result.extend(resp.time_entries.iter().map(json_to_time_entry));
             },
@@ -92,18 +95,19 @@ impl HarvestClient {
         &self,
         project_id: i64,
         task_id: i64,
-        spent_date: &str,
-        started_time: Option<&str>,
+        spent_date: NaiveDate,
+        started_time: Option<NaiveTime>,
         notes: &str,
     ) -> Result<TimeEntry, ApiError> {
         let mut body = serde_json::json!({
             "project_id": project_id,
             "task_id": task_id,
-            "spent_date": spent_date,
+            "spent_date": spent_date.to_string(),
             "notes": notes,
         });
         if let Some(st) = started_time {
-            body["started_time"] = serde_json::json!(st);
+            // Why: Harvest expects "HH:MM"; format explicitly to avoid sending seconds.
+            body["started_time"] = serde_json::json!(st.format("%H:%M").to_string());
         }
         let resp: JsonTimeEntry = self.post("/time_entries", &body)?.json()?;
         Ok(json_to_time_entry(&resp))
@@ -270,15 +274,19 @@ impl Paginated for TimeEntriesPage {
 #[derive(Deserialize)]
 struct JsonTimeEntry {
     id: i64,
-    spent_date: String,
+    // Why: chrono's NaiveDate serde matches Harvest's "YYYY-MM-DD" exactly.
+    spent_date: NaiveDate,
     #[serde(default)]
     hours: f64,
     notes: Option<String>,
     #[serde(default)]
     is_running: bool,
-    timer_started_at: Option<String>,
-    started_time: Option<String>,
-    ended_time: Option<String>,
+    timer_started_at: Option<DateTime<Utc>>,
+    // Why: Harvest sends "HH:MM" (no seconds); use the harvest_time_format adapter.
+    #[serde(default, with = "harvest_time_format::option")]
+    started_time: Option<NaiveTime>,
+    #[serde(default, with = "harvest_time_format::option")]
+    ended_time: Option<NaiveTime>,
     project: JsonProject,
     client: JsonClient,
     task: JsonTask,
@@ -289,13 +297,13 @@ fn json_to_time_entry(te: &JsonTimeEntry) -> TimeEntry {
         id: te.id,
         project_id: te.project.id,
         task_id: te.task.id,
-        spent_date: te.spent_date.clone(),
-        started_time: te.started_time.clone(),
-        ended_time: te.ended_time.clone(),
+        spent_date: te.spent_date,
+        started_time: te.started_time,
+        ended_time: te.ended_time,
         hours: te.hours,
         notes: te.notes.clone().unwrap_or_default(),
         is_running: te.is_running,
-        timer_started_at: te.timer_started_at.clone(),
+        timer_started_at: te.timer_started_at,
         project_code: te.project.code.clone().unwrap_or_default(),
         project_name: te.project.name.clone(),
         client_name: te.client.name.clone(),

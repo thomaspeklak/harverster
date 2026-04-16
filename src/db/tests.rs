@@ -1,5 +1,14 @@
 use super::*;
 use crate::spy::types::SpyStateKey;
+use chrono::{NaiveDate, NaiveTime};
+
+fn d(y: i32, m: u32, day: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(y, m, day).unwrap()
+}
+
+fn t(h: u32, m: u32) -> NaiveTime {
+    NaiveTime::from_hms_opt(h, m, 0).unwrap()
+}
 
 #[test]
 fn open_in_memory_and_upsert() {
@@ -26,9 +35,9 @@ fn open_in_memory_and_upsert() {
         id: 1000,
         project_id: 1,
         task_id: 10,
-        spent_date: "2026-04-14".into(),
-        started_time: Some("09:00".into()),
-        ended_time: Some("10:00".into()),
+        spent_date: d(2026, 4, 14),
+        started_time: Some(t(9, 0)),
+        ended_time: Some(t(10, 0)),
         hours: 1.0,
         notes: String::new(),
         is_running: false,
@@ -40,9 +49,63 @@ fn open_in_memory_and_upsert() {
     })
     .unwrap();
 
-    let entries = db.get_today_entries("2026-04-14").unwrap();
+    let entries = db.get_today_entries(d(2026, 4, 14)).unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].project_code, "ACM-W");
+}
+
+#[test]
+fn time_entry_round_trips_typed_dates_and_times() {
+    let db = Db::open_memory().unwrap();
+    db.upsert_project(&Project {
+        id: 1,
+        client_id: 100,
+        client_name: "Acme".into(),
+        name: "Alpha".into(),
+        code: "A".into(),
+        is_active: true,
+        is_billable: true,
+    })
+    .unwrap();
+    db.upsert_task(&Task {
+        id: 10,
+        project_id: 1,
+        name: "Dev".into(),
+        is_billable: true,
+        is_active: true,
+    })
+    .unwrap();
+
+    let started_utc = chrono::DateTime::parse_from_rfc3339("2026-04-14T08:30:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+
+    let original = TimeEntry {
+        id: 42,
+        project_id: 1,
+        task_id: 10,
+        spent_date: d(2026, 4, 14),
+        started_time: Some(t(9, 30)),
+        ended_time: None,
+        hours: 0.5,
+        notes: "round-trip".into(),
+        is_running: true,
+        timer_started_at: Some(started_utc),
+        project_code: "A".into(),
+        project_name: "Alpha".into(),
+        client_name: "Acme".into(),
+        task_name: "Dev".into(),
+    };
+    db.upsert_time_entry(&original).unwrap();
+
+    let loaded = db.get_today_entries(d(2026, 4, 14)).unwrap();
+    assert_eq!(loaded.len(), 1);
+    let got = &loaded[0];
+    assert_eq!(got.spent_date, original.spent_date);
+    assert_eq!(got.started_time, original.started_time);
+    assert_eq!(got.ended_time, None);
+    assert_eq!(got.timer_started_at, original.timer_started_at);
+    assert!(got.is_running);
 }
 
 #[test]
@@ -89,9 +152,9 @@ fn recent_combos_ranked_by_frequency() {
         id: 0,
         project_id: 0,
         task_id: 0,
-        spent_date: String::new(),
-        started_time: Some("09:00".into()),
-        ended_time: Some("10:00".into()),
+        spent_date: d(2026, 4, 10),
+        started_time: Some(t(9, 0)),
+        ended_time: Some(t(10, 0)),
         hours: 1.0,
         notes: String::new(),
         is_running: false,
@@ -107,7 +170,7 @@ fn recent_combos_ranked_by_frequency() {
         id: 1,
         project_id: 1,
         task_id: 10,
-        spent_date: "2026-04-10".into(),
+        spent_date: d(2026, 4, 10),
         project_code: "A".into(),
         project_name: "Alpha".into(),
         client_name: "Acme".into(),
@@ -116,12 +179,12 @@ fn recent_combos_ranked_by_frequency() {
     .unwrap();
 
     // B used three times
-    for (i, date) in [(2, "2026-04-11"), (3, "2026-04-12"), (4, "2026-04-13")] {
+    for (i, day) in [(2u32, 11u32), (3, 12), (4, 13)] {
         db.upsert_time_entry(&TimeEntry {
-            id: i,
+            id: i as i64,
             project_id: 2,
             task_id: 20,
-            spent_date: date.into(),
+            spent_date: d(2026, 4, day),
             project_code: "B".into(),
             project_name: "Bravo".into(),
             client_name: "Beta".into(),
@@ -134,6 +197,7 @@ fn recent_combos_ranked_by_frequency() {
     assert_eq!(combos.len(), 2);
     assert_eq!(combos[0].project_code, "B");
     assert_eq!(combos[0].use_count, 3);
+    assert_eq!(combos[0].last_used, Some(d(2026, 4, 13)));
 }
 
 #[test]
@@ -162,9 +226,9 @@ fn recent_entries_return_latest_first() {
         id: 0,
         project_id: 1,
         task_id: 10,
-        spent_date: String::new(),
-        started_time: Some("09:00".into()),
-        ended_time: Some("10:00".into()),
+        spent_date: d(2026, 4, 10),
+        started_time: Some(t(9, 0)),
+        ended_time: Some(t(10, 0)),
         hours: 1.0,
         notes: String::new(),
         is_running: false,
@@ -177,22 +241,22 @@ fn recent_entries_return_latest_first() {
 
     db.upsert_time_entry(&TimeEntry {
         id: 1,
-        spent_date: "2026-04-10".into(),
-        started_time: Some("08:00".into()),
+        spent_date: d(2026, 4, 10),
+        started_time: Some(t(8, 0)),
         ..base.clone()
     })
     .unwrap();
     db.upsert_time_entry(&TimeEntry {
         id: 2,
-        spent_date: "2026-04-11".into(),
-        started_time: Some("09:15".into()),
+        spent_date: d(2026, 4, 11),
+        started_time: Some(t(9, 15)),
         ..base.clone()
     })
     .unwrap();
     db.upsert_time_entry(&TimeEntry {
         id: 3,
-        spent_date: "2026-04-11".into(),
-        started_time: Some("15:30".into()),
+        spent_date: d(2026, 4, 11),
+        started_time: Some(t(15, 30)),
         ..base.clone()
     })
     .unwrap();
@@ -247,9 +311,9 @@ fn deactivated_assignments_excluded_from_combos() {
         id: 0,
         project_id: 0,
         task_id: 0,
-        spent_date: "2026-04-10".into(),
-        started_time: Some("09:00".into()),
-        ended_time: Some("10:00".into()),
+        spent_date: d(2026, 4, 10),
+        started_time: Some(t(9, 0)),
+        ended_time: Some(t(10, 0)),
         hours: 1.0,
         notes: String::new(),
         is_running: false,
@@ -374,6 +438,18 @@ fn reset_spy_data_clears_learning_and_runtime_tables() {
             .is_empty()
     );
     assert!(db.get_linear_issue_cache("ENG-1").unwrap().is_none());
+}
+
+#[test]
+fn spy_event_timestamp_parses_back_to_utc() {
+    let db = Db::open_memory().unwrap();
+    db.log_spy_event("sample", "{}").unwrap();
+    let events = db.get_recent_spy_events(1).unwrap();
+    assert_eq!(events.len(), 1);
+    // Why: SQLite's `datetime('now')` produces "YYYY-MM-DD HH:MM:SS"; the row reader
+    // must turn that back into a typed DateTime<Utc> rather than swallowing the parse.
+    let ts = events[0].ts;
+    assert!(ts <= chrono::Utc::now());
 }
 
 #[test]

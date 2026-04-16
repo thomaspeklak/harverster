@@ -53,6 +53,19 @@ impl Db {
                )",
         )?;
         let rows = stmt.query_map([], |row| {
+            // Why: the UNION ALL second arm emits '' for never-used combos. Treat
+            // both NULL and '' as None and parse non-empty strings strictly.
+            let raw: Option<String> = row.get(8)?;
+            let last_used = match raw.as_deref() {
+                None | Some("") => None,
+                Some(s) => Some(s.parse::<chrono::NaiveDate>().map_err(|err| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        8,
+                        rusqlite::types::Type::Text,
+                        Box::new(err),
+                    )
+                })?),
+            };
             Ok(RankedCombo {
                 project_id: row.get(0)?,
                 task_id: row.get(1)?,
@@ -62,7 +75,7 @@ impl Db {
                 task_name: row.get(5)?,
                 is_billable: row.get(6)?,
                 use_count: row.get(7)?,
-                last_used: row.get(8)?,
+                last_used,
             })
         })?;
         Ok(rows.collect::<SqlResult<Vec<_>>>()?)

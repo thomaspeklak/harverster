@@ -64,7 +64,7 @@ fn cmd_spy_status() {
 
     match db.get_running_entry() {
         Ok(Some(entry)) => {
-            let elapsed = format_elapsed(&entry.timer_started_at);
+            let elapsed = format_elapsed(entry.timer_started_at);
             println!(
                 "Harvest running: {} > {} [{elapsed}]",
                 entry.project_code, entry.task_name

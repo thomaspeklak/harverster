@@ -1,5 +1,5 @@
 use crate::models::TimeEntry;
-use chrono::Local;
+use chrono::{DateTime, Local, NaiveTime, Utc};
 
 pub fn format_time_entry_label(entry: &TimeEntry) -> String {
     if entry.project_code.trim().is_empty() {
@@ -9,31 +9,32 @@ pub fn format_time_entry_label(entry: &TimeEntry) -> String {
     }
 }
 
+/// Compute the live-running hours for an entry.
+///
+/// Why: previously this took a `&str` and parsed it, silently returning `e.hours`
+/// on parse failure. With chrono types we either have a `DateTime<Utc>` or we
+/// don't — no parse step, no silent fallback.
 pub fn live_hours(e: &TimeEntry) -> f64 {
     if e.is_running {
-        if let Some(ts) = &e.timer_started_at {
-            if let Ok(started) = chrono::DateTime::parse_from_rfc3339(ts) {
-                let secs = Local::now()
-                    .signed_duration_since(started)
-                    .num_seconds()
-                    .max(0);
-                return secs as f64 / 3600.0;
-            }
+        if let Some(started) = e.timer_started_at {
+            let secs = Local::now()
+                .signed_duration_since(started)
+                .num_seconds()
+                .max(0);
+            return secs as f64 / 3600.0;
         }
     }
     e.hours
 }
 
-pub fn end_from_start(started: &str, hours: f64) -> String {
-    let s = &started[..5.min(started.len())];
-    let parts: Vec<&str> = s.split(':').collect();
-    if parts.len() >= 2 {
-        if let (Ok(h), Ok(m)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>()) {
-            let total_mins = h * 60 + m + (hours * 60.0).round() as u32;
-            return format!("{:02}:{:02}", (total_mins / 60) % 24, total_mins % 60);
-        }
-    }
-    s.to_string()
+/// Add `hours` (decimal) to `started` and return the resulting wall-clock time.
+pub fn end_from_start(started: NaiveTime, hours: f64) -> NaiveTime {
+    let total_mins = (hours * 60.0).round() as i64;
+    let added_secs = total_mins * 60;
+    let base_secs = started.signed_duration_since(NaiveTime::MIN).num_seconds();
+    let wrapped = (base_secs + added_secs).rem_euclid(24 * 3600);
+    NaiveTime::from_num_seconds_from_midnight_opt(wrapped as u32, 0)
+        .unwrap_or(NaiveTime::MIN)
 }
 
 pub fn format_hours(hours: f64) -> String {
@@ -41,11 +42,9 @@ pub fn format_hours(hours: f64) -> String {
     format!("{}:{:02}", m / 60, m % 60)
 }
 
-pub fn format_elapsed(timer_started_at: &Option<String>) -> String {
-    let Some(ts) = timer_started_at else {
-        return "00:00:00".to_string();
-    };
-    let Ok(started) = chrono::DateTime::parse_from_rfc3339(ts) else {
+/// Format the elapsed time since `timer_started_at` (or zero when not running).
+pub fn format_elapsed(timer_started_at: Option<DateTime<Utc>>) -> String {
+    let Some(started) = timer_started_at else {
         return "00:00:00".to_string();
     };
     let secs = Local::now()
@@ -58,4 +57,9 @@ pub fn format_elapsed(timer_started_at: &Option<String>) -> String {
         (secs % 3600) / 60,
         secs % 60
     )
+}
+
+/// Format a `NaiveTime` as "HH:MM" for display.
+pub fn format_hm(t: NaiveTime) -> String {
+    t.format("%H:%M").to_string()
 }

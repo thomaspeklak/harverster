@@ -4,7 +4,7 @@ mod painter;
 use app_state::{DataCache, SearchState, SyncState};
 use painter::{c32, draw_glow, draw_row, draw_running, draw_search_bg, draw_today};
 
-use chrono::Local;
+use chrono::{Local, NaiveDate};
 use eframe::egui;
 use egui::{Color32, CornerRadius, FontId, Rect, RichText, Stroke, StrokeKind, pos2, vec2};
 use harvester::credentials;
@@ -51,7 +51,7 @@ struct App {
     cache: DataCache,
     search: SearchState,
     sync: SyncState,
-    date: String,
+    date: NaiveDate,
     first: bool,
 }
 
@@ -91,7 +91,7 @@ impl App {
             theme.opacity,
             theme.accent,
         );
-        let date = Local::now().format("%Y-%m-%d").to_string();
+        let date = Local::now().date_naive();
         let service = credentials::load_config()
             .ok()
             .zip(service::open_db())
@@ -116,7 +116,7 @@ impl App {
 
     fn reload(&mut self) {
         if let Some(svc) = &self.service {
-            if let Ok((combos, today, running)) = svc.reload(&self.date) {
+            if let Ok((combos, today, running)) = svc.reload(self.date) {
                 self.cache.combos = combos;
                 self.cache.today = today;
                 self.cache.running = running;
@@ -133,19 +133,17 @@ impl App {
             return;
         };
         let cfg = svc.config.clone();
-        let date = self.date.clone();
+        let date = self.date;
         let (tx, rx) = std::sync::mpsc::channel();
         self.sync.rx = Some(rx);
         std::thread::spawn(move || {
             if let Some(db) = service::open_db() {
                 let svc = HarvestService::new(cfg, db);
                 if full {
-                    let ago = (Local::now() - chrono::Duration::days(30))
-                        .format("%Y-%m-%d")
-                        .to_string();
-                    let _ = svc.sync_full(&ago, &date);
+                    let ago = (Local::now() - chrono::Duration::days(30)).date_naive();
+                    let _ = svc.sync_full(ago, date);
                 } else {
-                    let _ = svc.sync_today(&date);
+                    let _ = svc.sync_today(date);
                 }
             }
             let _ = tx.send(());
@@ -169,7 +167,7 @@ impl App {
         let combo = &self.cache.combos[self.search.filtered[self.search.sel].index];
         let (pid, tid) = (combo.project_id, combo.task_id);
         if let Some(svc) = &self.service {
-            match svc.start_timer(pid, tid, &self.date, "") {
+            match svc.start_timer(pid, tid, self.date, "") {
                 Ok(_entry) => {}
                 Err(e) => log::error!("Failed to start timer: {e}"),
             }
@@ -195,7 +193,7 @@ impl App {
 
     fn update_elapsed(&mut self) {
         self.cache.elapsed = harvester::format::format_elapsed(
-            &self.cache.running.as_ref().and_then(|e| e.timer_started_at.clone()),
+            self.cache.running.as_ref().and_then(|e| e.timer_started_at),
         );
     }
 
