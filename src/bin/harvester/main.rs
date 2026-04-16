@@ -1,7 +1,7 @@
 mod app_state;
 mod painter;
 
-use app_state::{DataCache, SearchState, SyncState};
+use app_state::{ActionResult, ActionState, DataCache, SearchState, SyncState};
 use painter::{c32, draw_glow, draw_row, draw_running, draw_search_bg, draw_today};
 
 use chrono::{Local, NaiveDate};
@@ -51,6 +51,7 @@ struct App {
     cache: DataCache,
     search: SearchState,
     sync: SyncState,
+    action: ActionState,
     date: NaiveDate,
     first: bool,
 }
@@ -106,6 +107,7 @@ impl App {
                 last_sync: Instant::now(),
                 rx: None,
             },
+            action: ActionState::default(),
             date,
             first: true,
         };
@@ -160,35 +162,71 @@ impl App {
         }
     }
 
-    fn start_timer(&mut self) {
+    fn start_timer(&mut self, close_on_success: bool) {
+        if self.action.is_busy() {
+            return;
+        }
         if self.search.filtered.is_empty() || self.search.sel >= self.search.filtered.len() {
             return;
         }
         let combo = &self.cache.combos[self.search.filtered[self.search.sel].index];
         let (pid, tid) = (combo.project_id, combo.task_id);
-        if let Some(svc) = &self.service {
-            match svc.start_timer(pid, tid, self.date, "") {
-                Ok(_entry) => {}
-                Err(e) => log::error!("Failed to start timer: {e}"),
-            }
-        }
+        let Some(svc) = &self.service else {
+            return;
+        };
+        let cfg = svc.config.clone();
+        let date = self.date;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.action.rx = Some(rx);
+        self.action.label = Some("Starting...");
+        self.action.close_on_success = close_on_success;
+        self.action.error = None;
+        // Clear the query immediately so the UI feels responsive while the
+        // network call runs; the result handler will reload data on completion.
         self.search.query.clear();
-        self.reload();
-        self.spawn_sync(false);
+        self.rerank();
+        std::thread::spawn(move || {
+            let result = match service::open_db() {
+                Some(db) => {
+                    let svc = HarvestService::new(cfg, db);
+                    svc.start_timer(pid, tid, date, "")
+                        .map(|_| ())
+                        .map_err(|e| format!("Failed to start timer: {e}"))
+                }
+                None => Err("Failed to open database".to_string()),
+            };
+            let _ = tx.send(ActionResult::StartTimer(result));
+        });
     }
 
     fn stop_timer(&mut self) {
+        if self.action.is_busy() {
+            return;
+        }
         let id = match &self.cache.running {
             Some(e) => e.id,
             None => return,
         };
-        if let Some(svc) = &self.service {
-            if let Err(e) = svc.stop_timer(id) {
-                log::error!("Stop failed: {e}");
-            }
-        }
-        self.reload();
-        self.spawn_sync(false);
+        let Some(svc) = &self.service else {
+            return;
+        };
+        let cfg = svc.config.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.action.rx = Some(rx);
+        self.action.label = Some("Stopping...");
+        self.action.close_on_success = false;
+        self.action.error = None;
+        std::thread::spawn(move || {
+            let result = match service::open_db() {
+                Some(db) => {
+                    let svc = HarvestService::new(cfg, db);
+                    svc.stop_timer(id)
+                        .map_err(|e| format!("Failed to stop timer: {e}"))
+                }
+                None => Err("Failed to open database".to_string()),
+            };
+            let _ = tx.send(ActionResult::StopTimer(result));
+        });
     }
 
     fn update_elapsed(&mut self) {
@@ -233,6 +271,34 @@ impl eframe::App for App {
             self.sync.last_sync = Instant::now();
         }
 
+        // Check if a background HTTP action (start/stop timer) finished.
+        if let Some(rx) = &self.action.rx
+            && let Ok(result) = rx.try_recv()
+        {
+            self.action.rx = None;
+            self.action.label = None;
+            let close_on_success = self.action.close_on_success;
+            self.action.close_on_success = false;
+            let outcome = match result {
+                ActionResult::StartTimer(r) | ActionResult::StopTimer(r) => r,
+            };
+            match outcome {
+                Ok(()) => {
+                    self.reload();
+                    self.spawn_sync(false);
+                    if close_on_success {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+                Err(msg) => {
+                    log::error!("{msg}");
+                    self.action.error = Some(msg);
+                    // Reload anyway: a partial-success may have updated DB state.
+                    self.reload();
+                }
+            }
+        }
+
         // Re-sync today's entries every 60 seconds (non-blocking)
         if self.sync.last_sync.elapsed() > Duration::from_secs(60) {
             self.spawn_sync(false);
@@ -261,10 +327,10 @@ impl eframe::App for App {
             self.search.sel = (self.search.sel + 1) % self.search.filtered.len();
         }
         if shift_enter {
-            self.start_timer();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            // Window will close once the worker completes successfully.
+            self.start_timer(true);
         } else if enter {
-            self.start_timer();
+            self.start_timer(false);
         }
         if tab {
             self.stop_timer();
@@ -345,6 +411,34 @@ impl eframe::App for App {
                 }
                 if !resp.has_focus() {
                     resp.request_focus();
+                }
+
+                // Busy/error indicator inside the right edge of the search bar.
+                if let Some(label) = self.action.label {
+                    // Animated dots so the user can see we're alive.
+                    let dots = match ((time * 2.0) as i64).rem_euclid(4) {
+                        0 => "",
+                        1 => ".",
+                        2 => "..",
+                        _ => "...",
+                    };
+                    let p = ui.painter();
+                    p.text(
+                        pos2(cx + cw - 18.0, cy + SEARCH_H / 2.0),
+                        egui::Align2::RIGHT_CENTER,
+                        format!("{label}{dots}"),
+                        FontId::proportional(13.0),
+                        c32(pal.fg_dim),
+                    );
+                } else if let Some(err) = self.action.error.as_deref() {
+                    let p = ui.painter();
+                    p.text(
+                        pos2(cx + cw - 18.0, cy + SEARCH_H / 2.0),
+                        egui::Align2::RIGHT_CENTER,
+                        err,
+                        FontId::proportional(12.0),
+                        c32(pal.error_color),
+                    );
                 }
                 cy += SEARCH_H + GAP;
 
