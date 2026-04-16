@@ -9,7 +9,7 @@ wayland-layer-shell = ["dep:gtk", "dep:gtk4-layer-shell"]
 
 [dependencies]
 rusqlite = { version = "0.39", features = ["bundled"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "blocking", "rustls", "webpki-roots", "query"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
