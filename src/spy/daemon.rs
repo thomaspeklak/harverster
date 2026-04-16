@@ -20,6 +20,10 @@ use chrono::{DateTime, Local, Utc};
 use serde_json::json;
 use std::time::{Duration, Instant};
 
+fn to_json_or(val: &impl serde::Serialize, fallback: &str) -> String {
+    serde_json::to_string(val).unwrap_or_else(|_| fallback.to_string())
+}
+
 const SPY_EVENT_RETENTION_HOURS: u64 = 48;
 
 struct DaemonState {
@@ -53,7 +57,7 @@ pub fn run_daemon() -> SpyResult<()> {
         return Ok(());
     }
 
-    let db = open_db().ok_or_else(|| SpyError::Message("could not open database".to_string()))?;
+    let db = crate::service::open_db().ok_or_else(|| SpyError::Message("could not open database".to_string()))?;
     let api = credentials::load_config()
         .ok()
         .map(|cfg| HarvestClient::new(&cfg));
@@ -95,13 +99,12 @@ fn run_tick(
     if state.last_context_key.as_deref() != Some(sample.context_key.as_str()) {
         state.last_context_key = Some(sample.context_key.clone());
         state.stable_since = Some(now);
-        let payload = serde_json::to_string(&json!({
+        let payload = to_json_or(&json!({
             "at": now.to_rfc3339(),
             "context_key": sample.context_key,
             "app_class": sample.focus.app_class,
             "app_title": sample.focus.app_title,
-        }))
-        .unwrap_or_else(|_| "{}".to_string());
+        }), "{}");
         let _ = db.log_spy_event("context_changed", &payload);
     }
 
@@ -180,20 +183,20 @@ fn run_tick(
         mismatch: mismatch.clone(),
     };
 
-    let sample_payload = serde_json::to_string(&sample).unwrap_or_else(|_| "{}".to_string());
+    let sample_payload = to_json_or(&sample, "{}");
     let _ = db.log_spy_event("sample", &sample_payload);
     let _ = db.set_spy_state(
         STATE_RUNTIME,
-        &serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_string()),
+        &to_json_or(&snapshot, "{}"),
     );
 
     if let Some(report) = mismatch {
-        let serialized = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
+        let serialized = to_json_or(&report, "{}");
         let _ = db.log_spy_event("mismatch", &serialized);
         let _ = db.set_spy_state(STATE_LAST_MISMATCH, &serialized);
         let _ = db.set_spy_state(
             STATE_LAST_MATCHES,
-            &serde_json::to_string(&report.suggestions).unwrap_or_else(|_| "[]".to_string()),
+            &to_json_or(&report.suggestions, "[]"),
         );
 
         if should_notify(db, spy_cfg.notify_cooldown_seconds as i64, now)
@@ -379,6 +382,3 @@ fn format_running_label(entry: &TimeEntry) -> String {
     }
 }
 
-fn open_db() -> Option<Db> {
-    crate::service::open_db()
-}

@@ -44,25 +44,6 @@ pub struct ActivitySample {
     pub context_key: String,
 }
 
-impl ActivitySample {
-    pub fn combined_text(&self) -> String {
-        let mut parts = vec![
-            self.focus.app_class.as_str(),
-            self.focus.app_title.as_str(),
-            self.focus.initial_class.as_deref().unwrap_or_default(),
-            self.focus.initial_title.as_deref().unwrap_or_default(),
-        ];
-        if let Some(tmux) = &self.tmux {
-            parts.push(tmux.session.as_str());
-            parts.push(tmux.window.as_str());
-            parts.push(tmux.pane_title.as_str());
-            parts.push(tmux.pane_command.as_str());
-            parts.push(tmux.pane_path.as_str());
-        }
-        parts.join(" ")
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TicketInference {
     pub ticket_key: Option<String>,

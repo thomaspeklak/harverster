@@ -1,3 +1,4 @@
+use crate::spy::actions;
 use crate::spy::types::{MatchCandidate, MismatchReport};
 use std::process::Command;
 
@@ -40,15 +41,7 @@ fn summarize_suggestions(suggestions: &[MatchCandidate]) -> String {
     suggestions
         .iter()
         .take(3)
-        .map(format_candidate)
+        .map(|c| actions::format_candidate_label(c))
         .collect::<Vec<_>>()
         .join(" | ")
-}
-
-fn format_candidate(candidate: &MatchCandidate) -> String {
-    if candidate.project_code.trim().is_empty() {
-        format!("{} > {}", candidate.project_name, candidate.task_name)
-    } else {
-        format!("{} > {}", candidate.project_code, candidate.task_name)
-    }
 }

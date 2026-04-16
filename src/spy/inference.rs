@@ -3,36 +3,11 @@ use chrono::{DateTime, Duration, Utc};
 use regex::Regex;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
-fn ticket_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)\b([A-Z][A-Z0-9]{1,9}-\d{1,6})\b").unwrap())
-}
-
-fn number_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\b\d+\b").unwrap())
-}
-
-fn whitespace_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\s+").unwrap())
-}
-
-fn is_terminal_focus(app_class: &str) -> bool {
-    let class = app_class.to_lowercase();
-    [
-        "kitty",
-        "alacritty",
-        "wezterm",
-        "foot",
-        "gnome-terminal",
-        "tmux",
-    ]
-    .iter()
-    .any(|needle| class.contains(needle))
-}
+static TICKET_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b([A-Z][A-Z0-9]{1,9}-\d{1,6})\b").unwrap());
+static NUMBER_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d+\b").unwrap());
+static WHITESPACE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 
 fn ticket_fingerprint(value: &str) -> String {
     let mut hasher = DefaultHasher::new();
@@ -42,7 +17,7 @@ fn ticket_fingerprint(value: &str) -> String {
 
 pub fn extract_ticket_keys(text: &str) -> Vec<String> {
     let mut keys = Vec::new();
-    for cap in ticket_regex().captures_iter(text) {
+    for cap in TICKET_RE.captures_iter(text) {
         if let Some(full) = cap.get(1) {
             let key = full.as_str().to_uppercase();
             if !keys.contains(&key) {
@@ -60,7 +35,7 @@ pub fn normalize_context_key(sample: &ActivitySample) -> String {
         parts.push(workspace.clone());
     }
 
-    if is_terminal_focus(&sample.focus.app_class) {
+    if crate::spy::hyprland::TERMINAL_APPS.iter().any(|n| sample.focus.app_class.to_lowercase().contains(n)) {
         if let Some(tmux) = &sample.tmux {
             // Keep stability on session/window level; pane-level command/title tends to be noisy.
             parts.push(tmux.session.clone());
@@ -80,9 +55,9 @@ pub fn normalize_context_key(sample: &ActivitySample) -> String {
     }
 
     let lower = parts.join(" ").to_lowercase();
-    let ticket_sanitized = ticket_regex().replace_all(&lower, "<ticket>");
-    let nums_sanitized = number_regex().replace_all(&ticket_sanitized, "<n>");
-    let compact = whitespace_regex().replace_all(nums_sanitized.trim(), " ");
+    let ticket_sanitized = TICKET_RE.replace_all(&lower, "<ticket>");
+    let nums_sanitized = NUMBER_RE.replace_all(&ticket_sanitized, "<n>");
+    let compact = WHITESPACE_RE.replace_all(nums_sanitized.trim(), " ");
     compact.chars().take(180).collect()
 }
 
@@ -94,30 +69,28 @@ pub fn infer_ticket(
     learned_ticket: Option<&str>,
     sticky_minutes: i64,
 ) -> TicketInference {
-    let mut sources: Vec<(&str, String)> = vec![
-        ("focus_title", sample.focus.app_title.clone()),
-        (
-            "focus_initial_title",
-            sample.focus.initial_title.clone().unwrap_or_default(),
-        ),
+    let initial_title = sample.focus.initial_title.as_deref().unwrap_or_default();
+    let mut sources: Vec<(&str, &str)> = vec![
+        ("focus_title", &sample.focus.app_title),
+        ("focus_initial_title", initial_title),
     ];
 
     if let Some(tmux) = &sample.tmux {
-        sources.push(("tmux_session", tmux.session.clone()));
-        sources.push(("tmux_window", tmux.window.clone()));
-        sources.push(("tmux_pane_title", tmux.pane_title.clone()));
-        sources.push(("tmux_command", tmux.pane_command.clone()));
-        sources.push(("tmux_path", tmux.pane_path.clone()));
+        sources.push(("tmux_session", &tmux.session));
+        sources.push(("tmux_window", &tmux.window));
+        sources.push(("tmux_pane_title", &tmux.pane_title));
+        sources.push(("tmux_command", &tmux.pane_command));
+        sources.push(("tmux_path", &tmux.pane_path));
     }
 
-    for (source, text) in &sources {
+    for &(source, text) in &sources {
         let keys = extract_ticket_keys(text);
         if let Some(ticket) = keys.first() {
             return TicketInference {
                 ticket_key: Some(ticket.clone()),
                 source: format!("direct:{source}"),
                 confidence: 0.95,
-                evidence: vec![text.clone()],
+                evidence: vec![text.to_string()],
                 sticky_until: Some((now + Duration::minutes(sticky_minutes)).to_rfc3339()),
                 linear_project: None,
                 linear_title: None,

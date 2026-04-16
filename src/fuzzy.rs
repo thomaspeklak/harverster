@@ -44,36 +44,36 @@ fn score_token(token: &str, candidate: &str) -> u32 {
 }
 
 fn score_from(token: &[u8], candidate: &[u8], start: usize) -> u32 {
-    let mut ti: usize = 0;
-    let mut ci: usize = start;
-    let mut s: u32 = 0;
+    let mut token_pos: usize = 0;
+    let mut cand_pos: usize = start;
+    let mut score: u32 = 0;
     let mut consecutive: u32 = 0;
     let is_word_boundary = start == 0
         || candidate[start - 1] == b' '
         || candidate[start - 1] == b'-'
         || candidate[start - 1] == b'_';
 
-    while ti < token.len() && ci < candidate.len() {
-        if token[ti].eq_ignore_ascii_case(&candidate[ci]) {
-            s += 1;
+    while token_pos < token.len() && cand_pos < candidate.len() {
+        if token[token_pos].eq_ignore_ascii_case(&candidate[cand_pos]) {
+            score += 1;
             consecutive += 1;
             if consecutive > 1 {
-                s += consecutive;
+                score += consecutive;
             }
-            if ti == 0 && is_word_boundary {
-                s += 5;
+            if token_pos == 0 && is_word_boundary {
+                score += 5;
                 if start == 0 {
-                    s += 5;
+                    score += 5;
                 }
             }
-            ti += 1;
+            token_pos += 1;
         } else {
             consecutive = 0;
         }
-        ci += 1;
+        cand_pos += 1;
     }
 
-    if ti < token.len() { 0 } else { s }
+    if token_pos < token.len() { 0 } else { score }
 }
 
 #[derive(Debug, Clone)]

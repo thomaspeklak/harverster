@@ -303,7 +303,7 @@ impl Db {
         Ok(rows.collect::<SqlResult<Vec<_>>>()?)
     }
 
-    pub fn transaction<F>(&self, f: F) -> Result<(), DbError>
+    fn transaction<F>(&self, f: F) -> Result<(), DbError>
     where
         F: FnOnce(&rusqlite::Connection) -> Result<(), DbError>,
     {

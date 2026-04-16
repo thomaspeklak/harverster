@@ -5,6 +5,16 @@ use crate::spy::types::{MatchCandidate, TicketInference};
 use chrono::{Local, NaiveDate};
 use std::collections::HashMap;
 
+const SCORE_RECENT_TODAY: i64 = 30;
+const SCORE_RECENT_WEEK: i64 = 20;
+const SCORE_RECENT_MONTH: i64 = 10;
+const SCORE_PROJECT_CODE_MATCH: i64 = 120;
+const SCORE_PROJECT_NAME_MATCH: i64 = 80;
+const SCORE_LEARNED_BASE: i64 = 300;
+const SCORE_LEARNED_PER_HIT: i64 = 120;
+const SCORE_LINEAR_MAP_OVERRIDE: i64 = 220;
+const SCORE_LINEAR_TITLE_CAP: i64 = 80;
+
 pub fn top_candidates(
     db: &Db,
     inference: &TicketInference,
@@ -36,13 +46,13 @@ pub fn top_candidates(
             {
                 let age_days = now.signed_duration_since(last_used).num_days();
                 if age_days <= 1 {
-                    score += 30;
+                    score += SCORE_RECENT_TODAY;
                     reasons.push("recent:today-yesterday".to_string());
                 } else if age_days <= 7 {
-                    score += 20;
+                    score += SCORE_RECENT_WEEK;
                     reasons.push("recent:week".to_string());
                 } else if age_days <= 30 {
-                    score += 10;
+                    score += SCORE_RECENT_MONTH;
                     reasons.push("recent:month".to_string());
                 }
             }
@@ -51,18 +61,18 @@ pub fn top_candidates(
                 let prefix = ticket_prefix(ticket).to_lowercase();
                 if !prefix.is_empty() {
                     if combo.project_code.to_lowercase().contains(&prefix) {
-                        score += 120;
+                        score += SCORE_PROJECT_CODE_MATCH;
                         reasons.push(format!("project_code~{prefix}"));
                     }
                     if combo.project_name.to_lowercase().contains(&prefix) {
-                        score += 80;
+                        score += SCORE_PROJECT_NAME_MATCH;
                         reasons.push(format!("project_name~{prefix}"));
                     }
                 }
             }
 
             if let Some(hits) = learned_combo_weights.get(&(combo.project_id, combo.task_id)) {
-                score += 300 + hits * 120;
+                score += SCORE_LEARNED_BASE + hits * SCORE_LEARNED_PER_HIT;
                 reasons.push(format!("learned_context:{hits}"));
             }
 
@@ -83,7 +93,7 @@ pub fn top_candidates(
                         )
                         .to_lowercase();
                         if harvest_search.contains(harvest_hint) {
-                            score += 220;
+                            score += SCORE_LINEAR_MAP_OVERRIDE;
                             reasons.push(format!("linear_map:{linear_name}->{harvest_hint}"));
                         }
                     }
@@ -93,7 +103,7 @@ pub fn top_candidates(
             if let Some(title) = inference.linear_title.as_deref() {
                 let fuzzy_score = fuzzy::score(title, &combo.task_name) as i64;
                 if fuzzy_score > 0 {
-                    score += (fuzzy_score * 2).min(80);
+                    score += (fuzzy_score * 2).min(SCORE_LINEAR_TITLE_CAP);
                     reasons.push(format!("linear_title:{}", fuzzy_score));
                 }
             }
@@ -119,4 +129,113 @@ pub fn top_candidates(
     });
     out.truncate(limit);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+    use crate::spy::types::TicketInference;
+    use chrono::Local;
+
+    fn make_inference(ticket: Option<&str>) -> TicketInference {
+        TicketInference {
+            ticket_key: ticket.map(str::to_string),
+            source: "test".to_string(),
+            confidence: 0.9,
+            evidence: vec![],
+            sticky_until: None,
+            linear_project: None,
+            linear_title: None,
+        }
+    }
+
+    fn seed_combo(db: &Db, project_id: i64, task_id: i64, project_code: &str, last_used: &str, use_count: i64) {
+        db.upsert_project(&crate::models::Project {
+            id: project_id,
+            client_id: 1,
+            client_name: "Client".to_string(),
+            name: format!("Project {project_id}"),
+            code: project_code.to_string(),
+            is_active: true,
+            is_billable: true,
+        }).unwrap();
+        db.upsert_task(&crate::models::Task {
+            id: task_id,
+            project_id,
+            name: "Dev".to_string(),
+            is_billable: true,
+            is_active: true,
+        }).unwrap();
+        // Manually insert a time entry to drive use_count and last_used via the combo view
+        for i in 0..use_count {
+            let entry = crate::models::TimeEntry {
+                id: project_id * 1000 + task_id * 100 + i,
+                project_id,
+                task_id,
+                spent_date: last_used.to_string(),
+                started_time: None,
+                ended_time: None,
+                hours: 1.0,
+                notes: String::new(),
+                is_running: false,
+                timer_started_at: None,
+                project_code: project_code.to_string(),
+                project_name: format!("Project {project_id}"),
+                client_name: "Client".to_string(),
+                task_name: "Dev".to_string(),
+            };
+            db.upsert_time_entry(&entry).unwrap();
+        }
+    }
+
+    #[test]
+    fn recent_combo_scores_higher_than_old() {
+        let db = Db::open_memory().unwrap();
+        let today = Local::now().date_naive().to_string();
+        let old = "2025-01-01";
+
+        seed_combo(&db, 1, 10, "NEW", &today, 1);
+        seed_combo(&db, 2, 20, "OLD", old, 1);
+
+        let inference = make_inference(None);
+        let candidates = top_candidates(&db, &inference, "context", &[], 5);
+
+        let new_score = candidates.iter().find(|c| c.project_code == "NEW").map(|c| c.score).unwrap_or(0);
+        let old_score = candidates.iter().find(|c| c.project_code == "OLD").map(|c| c.score).unwrap_or(0);
+        assert!(new_score > old_score, "today's combo should score higher: {new_score} vs {old_score}");
+    }
+
+    #[test]
+    fn project_code_match_boosts_score() {
+        let db = Db::open_memory().unwrap();
+        let today = Local::now().date_naive().to_string();
+
+        seed_combo(&db, 1, 10, "ENG", &today, 1);
+        seed_combo(&db, 2, 20, "MKT", &today, 1);
+
+        let inference = make_inference(Some("ENG-123"));
+        let candidates = top_candidates(&db, &inference, "context", &[], 5);
+
+        let eng_score = candidates.iter().find(|c| c.project_code == "ENG").map(|c| c.score).unwrap_or(0);
+        let mkt_score = candidates.iter().find(|c| c.project_code == "MKT").map(|c| c.score).unwrap_or(0);
+        assert!(eng_score > mkt_score, "ENG code should match ENG-123 prefix: {eng_score} vs {mkt_score}");
+    }
+
+    #[test]
+    fn learned_context_scores_highest() {
+        let db = Db::open_memory().unwrap();
+        let today = Local::now().date_naive().to_string();
+
+        seed_combo(&db, 1, 10, "ENG", &today, 5);
+        seed_combo(&db, 2, 20, "MKT", &today, 5);
+        db.record_spy_combo_pattern("my-context", 1, 10).unwrap();
+
+        let inference = make_inference(None);
+        let candidates = top_candidates(&db, &inference, "my-context", &[], 5);
+
+        let eng_score = candidates.iter().find(|c| c.project_code == "ENG").map(|c| c.score).unwrap_or(0);
+        let mkt_score = candidates.iter().find(|c| c.project_code == "MKT").map(|c| c.score).unwrap_or(0);
+        assert!(eng_score > mkt_score + SCORE_LEARNED_BASE, "learned combo should dominate: {eng_score} vs {mkt_score}");
+    }
 }

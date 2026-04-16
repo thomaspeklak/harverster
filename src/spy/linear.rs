@@ -18,7 +18,9 @@ pub fn enrich_ticket_with_linear(
     }
 
     let fetched = fetch_from_qwk(ticket_key)?;
-    let _ = db.upsert_linear_issue_cache(&fetched);
+    if let Err(err) = db.upsert_linear_issue_cache(&fetched) {
+        log::warn!("failed to cache linear issue {ticket_key}: {err}");
+    }
     Some(fetched)
 }
 
@@ -62,24 +64,12 @@ fn fetch_from_qwk(ticket_key: &str) -> Option<LinearIssueInfo> {
         .get("title")
         .and_then(Value::as_str)
         .map(ToString::to_string);
-    let project_name = payload
-        .get("project")
-        .and_then(|v| v.get("name"))
+    let project = payload.get("project");
+    let project_name = project
+        .and_then(|v| v.get("name").or_else(|| v.get("title")))
         .and_then(Value::as_str)
-        .map(ToString::to_string)
-        .or_else(|| {
-            payload
-                .get("projectName")
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-        })
-        .or_else(|| {
-            payload
-                .get("project")
-                .and_then(|v| v.get("title"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-        });
+        .or_else(|| payload.get("projectName").and_then(Value::as_str))
+        .map(ToString::to_string);
 
     Some(LinearIssueInfo {
         ticket_key: ticket_key.to_string(),
@@ -92,10 +82,15 @@ fn fetch_from_qwk(ticket_key: &str) -> Option<LinearIssueInfo> {
 
 fn detect_output_path(stdout: &str) -> Option<PathBuf> {
     for line in stdout.lines().rev() {
-        let candidate = Path::new(line.trim());
-        if candidate.exists() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('/') {
+            continue;
+        }
+        let candidate = Path::new(trimmed);
+        if candidate.is_dir() {
             return Some(candidate.to_path_buf());
         }
     }
+    log::warn!("qwk: no valid output directory found in stdout:\n{}", stdout.trim());
     None
 }

@@ -1,13 +1,6 @@
 use serde::Deserialize;
 
 #[derive(Debug, Clone)]
-pub struct Client {
-    pub id: i64,
-    pub name: String,
-    pub currency: String,
-}
-
-#[derive(Debug, Clone)]
 pub struct Project {
     pub id: i64,
     pub client_id: i64,

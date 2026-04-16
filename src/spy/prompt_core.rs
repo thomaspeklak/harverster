@@ -6,6 +6,7 @@ use crate::models::RankedCombo;
 use crate::spy::actions;
 use crate::spy::pause;
 use crate::spy::types::MatchCandidate;
+use std::cell::RefCell;
 
 pub const PROMPT_MAX_VISIBLE: usize = 5;
 
@@ -28,11 +29,12 @@ pub struct PromptCore {
     search: String,
     selected: usize,
     status_line: Option<String>,
+    visible_cache: RefCell<Option<Vec<MatchCandidate>>>,
 }
 
 impl PromptCore {
     pub fn load_from_environment() -> Self {
-        let db = open_db();
+        let db = crate::service::open_db();
         let combos = db
             .as_ref()
             .and_then(|db| db.get_all_combos().ok())
@@ -69,10 +71,11 @@ impl PromptCore {
             search: String::new(),
             selected: 0,
             status_line: None,
+            visible_cache: RefCell::new(None),
         }
     }
 
-    pub fn visible_candidates(&self) -> Vec<MatchCandidate> {
+    fn compute_visible(&self) -> Vec<MatchCandidate> {
         if self.search.trim().is_empty() {
             if !self.suggestions.is_empty() {
                 return self
@@ -97,6 +100,15 @@ impl PromptCore {
                 ranked_combo_to_candidate(&self.combos[ranked.index], ranked.score as i64)
             })
             .collect()
+    }
+
+    pub fn visible_candidates(&self) -> Vec<MatchCandidate> {
+        if let Some(cached) = self.visible_cache.borrow().as_ref() {
+            return cached.clone();
+        }
+        let result = self.compute_visible();
+        *self.visible_cache.borrow_mut() = Some(result.clone());
+        result
     }
 
     pub fn move_up(&mut self) {
@@ -125,6 +137,7 @@ impl PromptCore {
 
     pub fn set_search(&mut self, value: String) {
         self.search = value;
+        *self.visible_cache.borrow_mut() = None;
         self.clamp_selection();
     }
 
@@ -255,13 +268,12 @@ impl PromptCore {
             search: String::new(),
             selected: 0,
             status_line: None,
+            visible_cache: RefCell::new(None),
         }
     }
 }
 
-pub fn format_candidate(candidate: &MatchCandidate) -> String {
-    actions::format_candidate_label(candidate)
-}
+pub use crate::spy::actions::format_candidate_label as format_candidate;
 
 fn ranked_combo_to_candidate(combo: &RankedCombo, score: i64) -> MatchCandidate {
     MatchCandidate {
@@ -276,12 +288,6 @@ fn ranked_combo_to_candidate(combo: &RankedCombo, score: i64) -> MatchCandidate 
     }
 }
 
-fn open_db() -> Option<Db> {
-    let data_dir = dirs::data_dir()?;
-    let dir = data_dir.join("harvester");
-    std::fs::create_dir_all(&dir).ok()?;
-    Db::open(&dir.join("harvester.db")).ok()
-}
 
 #[cfg(test)]
 mod tests {

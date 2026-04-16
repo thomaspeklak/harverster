@@ -52,17 +52,12 @@ pub fn active_window() -> SpyResult<FocusContext> {
     })
 }
 
+pub const TERMINAL_APPS: &[&str] = &["kitty", "alacritty", "wezterm", "foot", "gnome-terminal", "tmux"];
+
 pub fn is_terminal_app(focus: &FocusContext) -> bool {
     let class = focus.app_class.to_lowercase();
     let title = focus.app_title.to_lowercase();
-    [
-        "kitty",
-        "alacritty",
-        "wezterm",
-        "foot",
-        "gnome-terminal",
-        "tmux",
-    ]
-    .iter()
-    .any(|needle| class.contains(needle) || title.contains(needle))
+    TERMINAL_APPS
+        .iter()
+        .any(|needle| class.contains(needle) || title.contains(needle))
 }
