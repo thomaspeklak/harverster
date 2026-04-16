@@ -128,6 +128,8 @@ impl eframe::App for SpyPromptApp {
         [0.0, 0.0, 0.0, 0.0]
     }
 
+    fn ui(&mut self, _ui: &mut egui::Ui, _frame: &mut eframe::Frame) {}
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.core.clamp_selection();
         let mut candidates = self.core.visible_candidates();
@@ -154,7 +156,7 @@ impl eframe::App for SpyPromptApp {
             }
         }
 
-        let screen = ctx.screen_rect();
+        let screen = ctx.input(|i| i.viewport_rect());
         let card_h = self.card_height(candidates.len());
         let card_rect = self.card_rect(screen, card_h);
 

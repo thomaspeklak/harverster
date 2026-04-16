@@ -221,6 +221,8 @@ impl eframe::App for App {
         [0.0, 0.0, 0.0, 0.0]
     }
 
+    fn ui(&mut self, _ui: &mut egui::Ui, _frame: &mut eframe::Frame) {}
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.update_elapsed();
 
@@ -280,7 +282,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
-                let screen = ctx.screen_rect();
+                let screen = ctx.input(|i| i.viewport_rect());
                 let content = screen.shrink(PAD);
                 let mut cy = content.min.y;
                 let cw = content.width();
@@ -329,7 +331,7 @@ impl eframe::App for App {
                         .font(FontId::proportional(22.0))
                         .text_color(c32(pal.fg_primary))
                         .desired_width(f32::INFINITY)
-                        .frame(false)
+                        .frame(egui::Frame::NONE)
                         .hint_text(
                             RichText::new("Search projects...")
                                 .color(c32(pal.fg_dim))
