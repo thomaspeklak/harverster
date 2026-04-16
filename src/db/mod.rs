@@ -37,20 +37,42 @@ impl Db {
         Ok(db)
     }
 
+    /// Run schema migrations.
+    ///
+    /// Version history:
+    ///   v1–v2: Legacy (pre-refactor). v2 was never actually set.
+    ///   v3:    Composite PK on tasks + full initial schema (all tables,
+    ///          views, indexes). Existing databases are already at v3.
+    ///
+    /// To add a future migration, append an `if version < 4 { … }` block
+    /// before the final `Ok(())`.
     fn migrate(&mut self) -> Result<(), DbError> {
         self.conn
             .execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
 
-        // v1: tasks need composite PK (project_id, id) since Harvest
-        // reuses task IDs across projects.
         let version: i32 = self
             .conn
             .pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version < 1 {
+
+        if version < 3 {
+            // Fix tasks table to use composite PK (project_id, id) since
+            // Harvest reuses task IDs across projects.
             self.conn
-                .execute_batch("DROP TABLE IF EXISTS tasks; PRAGMA user_version = 1;")?;
+                .execute_batch("DROP TABLE IF EXISTS tasks;")?;
+
+            self.apply_base_schema()?;
+            self.conn.execute_batch("PRAGMA user_version = 3;")?;
         }
 
+        // Future: if version < 4 { … self.conn.execute_batch("PRAGMA user_version = 4;")?; }
+
+        Ok(())
+    }
+
+    /// Create all tables, views, and indexes. Every statement uses
+    /// `IF NOT EXISTS` (or `DROP VIEW … CREATE VIEW`) so it is safe
+    /// to call on a database that already has some or all objects.
+    fn apply_base_schema(&mut self) -> Result<(), DbError> {
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
                  id INTEGER PRIMARY KEY,
@@ -158,10 +180,6 @@ impl Db {
                  payload_json TEXT NOT NULL DEFAULT '{}'
              );",
         )?;
-
-        if version < 3 {
-            self.conn.execute_batch("PRAGMA user_version = 3;")?;
-        }
         Ok(())
     }
 

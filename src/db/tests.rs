@@ -1,4 +1,5 @@
 use super::*;
+use crate::spy::types::SpyStateKey;
 
 #[test]
 fn open_in_memory_and_upsert() {
@@ -312,14 +313,14 @@ fn deactivated_assignments_excluded_from_combos() {
 #[test]
 fn spy_state_roundtrip() {
     let db = Db::open_memory().unwrap();
-    db.set_spy_state("spy.paused_until", "2026-04-15T20:00:00Z")
+    db.set_spy_state(SpyStateKey::PausedUntil, "2026-04-15T20:00:00Z")
         .unwrap();
     assert_eq!(
-        db.get_spy_state("spy.paused_until").unwrap(),
+        db.get_spy_state(SpyStateKey::PausedUntil).unwrap(),
         Some("2026-04-15T20:00:00Z".into())
     );
-    db.delete_spy_state("spy.paused_until").unwrap();
-    assert_eq!(db.get_spy_state("spy.paused_until").unwrap(), None);
+    db.delete_spy_state(SpyStateKey::PausedUntil).unwrap();
+    assert_eq!(db.get_spy_state(SpyStateKey::PausedUntil).unwrap(), None);
 }
 
 #[test]
@@ -350,7 +351,7 @@ fn spy_combo_pattern_prefers_highest_hits() {
 fn reset_spy_data_clears_learning_and_runtime_tables() {
     let db = Db::open_memory().unwrap();
     db.log_spy_event("sample", "{}").unwrap();
-    db.set_spy_state("spy.runtime", "{}").unwrap();
+    db.set_spy_state(SpyStateKey::Runtime, "{}").unwrap();
     db.record_spy_pattern("kitty coding", "ENG-1").unwrap();
     db.record_spy_combo_pattern("kitty coding", 10, 20).unwrap();
     db.upsert_linear_issue_cache(&LinearIssueInfo {
@@ -365,7 +366,7 @@ fn reset_spy_data_clears_learning_and_runtime_tables() {
     db.reset_spy_data().unwrap();
 
     assert!(db.get_recent_spy_events(10).unwrap().is_empty());
-    assert_eq!(db.get_spy_state("spy.runtime").unwrap(), None);
+    assert_eq!(db.get_spy_state(SpyStateKey::Runtime).unwrap(), None);
     assert_eq!(db.best_ticket_for_pattern("kitty coding").unwrap(), None);
     assert!(
         db.get_spy_combo_preferences("kitty coding")

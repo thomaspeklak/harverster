@@ -35,8 +35,4 @@ path = "src/bin/harvester_cli/main.rs"
 [[bin]]
 name = "harvester-spy-notify"
 path = "src/bin/harvester_spy_notify.rs"
-
-[[bin]]
-name = "harvester-spy-notify-wayland"
-path = "src/bin/harvester_spy_notify_wayland.rs"
 required-features = ["wayland-layer-shell"]

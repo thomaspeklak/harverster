@@ -1,10 +1,25 @@
 use serde::{Deserialize, Serialize};
 
-pub const STATE_PAUSED_UNTIL: &str = "spy.paused_until";
-pub const STATE_RUNTIME: &str = "spy.runtime";
-pub const STATE_LAST_MISMATCH: &str = "spy.last_mismatch";
-pub const STATE_LAST_MATCHES: &str = "spy.last_matches";
-pub const STATE_LAST_NOTIFY_AT: &str = "spy.last_notify_at";
+#[derive(Debug, Clone, Copy)]
+pub enum SpyStateKey {
+    PausedUntil,
+    Runtime,
+    LastMismatch,
+    LastMatches,
+    LastNotifyAt,
+}
+
+impl SpyStateKey {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PausedUntil => "spy.paused_until",
+            Self::Runtime => "spy.runtime",
+            Self::LastMismatch => "spy.last_mismatch",
+            Self::LastMatches => "spy.last_matches",
+            Self::LastNotifyAt => "spy.last_notify_at",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct FocusContext {

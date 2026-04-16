@@ -181,7 +181,13 @@ fn parse_notification_mode(
         "passive" => SpyNotificationMode::Passive,
         "both" => SpyNotificationMode::Both,
         "off" => SpyNotificationMode::Off,
-        _ => fallback,
+        _ => {
+            log::warn!(
+                "Unknown notification_mode '{raw}', using default. \
+                 Valid: prompt, passive, both, off"
+            );
+            fallback
+        }
     }
 }
 
@@ -195,7 +201,13 @@ fn parse_popup_position(raw: Option<&str>, fallback: SpyPopupPosition) -> SpyPop
         "bottom-left" | "bottom_left" | "bl" => SpyPopupPosition::BottomLeft,
         "top-right" | "top_right" | "tr" => SpyPopupPosition::TopRight,
         "top-left" | "top_left" | "tl" => SpyPopupPosition::TopLeft,
-        _ => fallback,
+        _ => {
+            log::warn!(
+                "Unknown popup_position '{raw}', using default. \
+                 Valid: bottom-right, bottom-left, top-right, top-left"
+            );
+            fallback
+        }
     }
 }
 

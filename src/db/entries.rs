@@ -1,5 +1,9 @@
 use super::*;
 
+const TIME_ENTRY_COLUMNS: &str = "id, project_id, task_id, spent_date, started_time, ended_time, \
+                                   hours, notes, is_running, timer_started_at, \
+                                   project_code, project_name, client_name, task_name";
+
 pub(super) fn row_to_time_entry(row: &rusqlite::Row) -> SqlResult<TimeEntry> {
     Ok(TimeEntry {
         id: row.get(0)?,
@@ -57,25 +61,23 @@ impl Db {
     }
 
     pub fn get_today_entries(&self, date: &str) -> Result<Vec<TimeEntry>, DbError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, project_id, task_id, spent_date, started_time, ended_time,
-                    hours, notes, is_running, timer_started_at,
-                    project_code, project_name, client_name, task_name
-             FROM time_entries WHERE spent_date = ?1
-             ORDER BY started_time IS NULL,
-                    printf('%05s', started_time) ASC",
-        )?;
+        let sql = format!(
+            "SELECT {TIME_ENTRY_COLUMNS} \
+             FROM time_entries WHERE spent_date = ?1 \
+             ORDER BY started_time IS NULL, \
+                    printf('%05s', started_time) ASC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![date], row_to_time_entry)?;
         Ok(rows.collect::<SqlResult<Vec<_>>>()?)
     }
 
     pub fn get_running_entry(&self) -> Result<Option<TimeEntry>, DbError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, project_id, task_id, spent_date, started_time, ended_time,
-                    hours, notes, is_running, timer_started_at,
-                    project_code, project_name, client_name, task_name
-             FROM time_entries WHERE is_running = 1 LIMIT 1",
-        )?;
+        let sql = format!(
+            "SELECT {TIME_ENTRY_COLUMNS} \
+             FROM time_entries WHERE is_running = 1 LIMIT 1"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let mut rows = stmt.query_map([], row_to_time_entry)?;
         match rows.next() {
             Some(Ok(entry)) => Ok(Some(entry)),
@@ -85,16 +87,15 @@ impl Db {
     }
 
     pub fn get_recent_entries(&self, limit: usize) -> Result<Vec<TimeEntry>, DbError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, project_id, task_id, spent_date, started_time, ended_time,
-                    hours, notes, is_running, timer_started_at,
-                    project_code, project_name, client_name, task_name
-             FROM time_entries
-             ORDER BY spent_date DESC,
-                      COALESCE(started_time, '') DESC,
-                      id DESC
-             LIMIT ?1",
-        )?;
+        let sql = format!(
+            "SELECT {TIME_ENTRY_COLUMNS} \
+             FROM time_entries \
+             ORDER BY spent_date DESC, \
+                      COALESCE(started_time, '') DESC, \
+                      id DESC \
+             LIMIT ?1"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![limit as i64], row_to_time_entry)?;
         Ok(rows.collect::<SqlResult<Vec<_>>>()?)
     }

@@ -1,25 +1,12 @@
 use chrono::Local;
-use harvester::credentials;
+use harvester::cli::load_service_or_exit;
 use harvester::format::{end_from_start, format_elapsed, format_hours, format_time_entry_label, live_hours};
 use harvester::fuzzy;
 use harvester::models::TimeEntry;
-use harvester::service::{self, HarvestService};
 use std::process::Command;
 
-fn load_or_die() -> HarvestService {
-    let config = credentials::load_config().unwrap_or_else(|e| {
-        eprintln!("Error: {e}");
-        std::process::exit(1);
-    });
-    let db = service::open_db().unwrap_or_else(|| {
-        eprintln!("Error: could not open database");
-        std::process::exit(1);
-    });
-    HarvestService::new(config, db)
-}
-
 pub fn cmd_status() {
-    let svc = load_or_die();
+    let svc = load_service_or_exit();
     match svc.running_entry() {
         Ok(Some(e)) => {
             let elapsed = format_elapsed(&e.timer_started_at);
@@ -30,7 +17,7 @@ pub fn cmd_status() {
 }
 
 pub fn cmd_today() {
-    let svc = load_or_die();
+    let svc = load_service_or_exit();
     let today = Local::now().format("%Y-%m-%d").to_string();
     let entries = svc.today_entries(&today).unwrap_or_default();
 
@@ -67,7 +54,7 @@ pub fn cmd_today() {
 }
 
 pub fn cmd_start(query_parts: &[String]) {
-    let svc = load_or_die();
+    let svc = load_service_or_exit();
     let query = query_parts.join(" ");
 
     if query.is_empty() {
@@ -98,7 +85,7 @@ pub fn cmd_start(query_parts: &[String]) {
 }
 
 pub fn cmd_stop() {
-    let svc = load_or_die();
+    let svc = load_service_or_exit();
     match svc.running_entry() {
         Ok(Some(e)) => {
             let today = Local::now().format("%Y-%m-%d").to_string();
@@ -118,7 +105,7 @@ pub fn cmd_stop() {
 }
 
 pub fn cmd_sync() {
-    let svc = load_or_die();
+    let svc = load_service_or_exit();
     let today = Local::now().format("%Y-%m-%d").to_string();
     let thirty_ago = (Local::now() - chrono::Duration::days(30))
         .format("%Y-%m-%d")
@@ -132,7 +119,7 @@ pub fn cmd_sync() {
 }
 
 pub fn cmd_resume_last() {
-    let svc = load_or_die();
+    let svc = load_service_or_exit();
     let running_id = svc.running_entry().ok().flatten().map(|e| e.id);
     let recent = svc.recent_entries(20).unwrap_or_default();
     let Some(target) = select_resume_target(recent, running_id) else {

@@ -1,4 +1,5 @@
 pub mod api;
+pub mod cli;
 pub mod credentials;
 pub mod db;
 pub mod format;

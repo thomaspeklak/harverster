@@ -5,15 +5,28 @@ use crate::spy::types::{MatchCandidate, TicketInference};
 use chrono::{Local, NaiveDate};
 use std::collections::HashMap;
 
-const SCORE_RECENT_TODAY: i64 = 30;
-const SCORE_RECENT_WEEK: i64 = 20;
-const SCORE_RECENT_MONTH: i64 = 10;
-const SCORE_PROJECT_CODE_MATCH: i64 = 120;
-const SCORE_PROJECT_NAME_MATCH: i64 = 80;
-const SCORE_LEARNED_BASE: i64 = 300;
-const SCORE_LEARNED_PER_HIT: i64 = 120;
-const SCORE_LINEAR_MAP_OVERRIDE: i64 = 220;
-const SCORE_LINEAR_TITLE_CAP: i64 = 80;
+// Scoring weights for ranking Harvest task suggestions.
+// Higher score = better match. Scores are additive — a candidate can earn
+// points from multiple sources (recency, ticket match, learned preference, etc.).
+
+// Recency bonuses: encourage continuing recently-used tasks.
+const SCORE_RECENT_TODAY: i64 = 30;       // used today or yesterday
+const SCORE_RECENT_WEEK: i64 = 20;        // used within last 7 days
+const SCORE_RECENT_MONTH: i64 = 10;       // used within last 30 days
+
+// Ticket-to-project matching: when a ticket prefix (e.g. "ENG" from "ENG-123")
+// matches a Harvest project code or name, boost that combo heavily.
+const SCORE_PROJECT_CODE_MATCH: i64 = 120; // exact project code contains prefix
+const SCORE_PROJECT_NAME_MATCH: i64 = 80;  // project name contains prefix
+
+// Learned context: combos the user has previously selected for this context_key.
+// Dominates other signals so user choices stick.
+const SCORE_LEARNED_BASE: i64 = 300;       // base score for any learned combo
+const SCORE_LEARNED_PER_HIT: i64 = 120;    // additional per historical selection
+
+// Linear integration: when a Linear issue's project maps to a Harvest project.
+const SCORE_LINEAR_MAP_OVERRIDE: i64 = 220; // explicit linear_project_map match
+const SCORE_LINEAR_TITLE_CAP: i64 = 80;     // cap for fuzzy Linear title match
 
 pub fn top_candidates(
     db: &Db,

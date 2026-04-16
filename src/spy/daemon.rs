@@ -12,8 +12,7 @@ use crate::spy::notifier;
 use crate::spy::pause;
 use crate::spy::tmux;
 use crate::spy::types::{
-    ActivitySample, FocusContext, MismatchReport, RuntimeSnapshot, STATE_LAST_MATCHES,
-    STATE_LAST_MISMATCH, STATE_LAST_NOTIFY_AT, STATE_RUNTIME,
+    ActivitySample, FocusContext, MismatchReport, RuntimeSnapshot, SpyStateKey, TicketInference,
 };
 use crate::spy::{SpyError, SpyResult};
 use crate::user_config::{self, SpyNotificationMode, SpySettings};
@@ -26,6 +25,7 @@ fn to_json_or(val: &impl serde::Serialize, fallback: &str) -> String {
 }
 
 const SPY_EVENT_RETENTION_HOURS: u64 = 48;
+const SPY_PATTERN_RETENTION_DAYS: u64 = 30;
 
 struct DaemonState {
     last_context_key: Option<String>,
@@ -79,24 +79,60 @@ fn run_tick(
 ) -> SpyResult<()> {
     let now = Utc::now();
 
-    // Periodic prune of old events
+    perform_housekeeping(spy_cfg, db, api, state);
+
+    let paused = check_pause(db, now)?;
+
+    let (sample, inference, stable_for_seconds) =
+        observe_and_infer(spy_cfg, db, state, now);
+
+    let running = db.get_running_entry().ok().flatten();
+
+    detect_and_notify(
+        spy_cfg,
+        hints,
+        db,
+        &inference,
+        &sample,
+        running.as_ref(),
+        stable_for_seconds,
+        paused,
+        now,
+        state,
+    );
+
+    Ok(())
+}
+
+fn perform_housekeeping(
+    spy_cfg: &SpySettings,
+    db: &Db,
+    api: Option<&HarvestClient>,
+    state: &mut DaemonState,
+) {
     if state.last_prune.elapsed() >= Duration::from_secs(spy_cfg.poll_seconds * 60) {
         let _ = db.prune_spy_events(SPY_EVENT_RETENTION_HOURS);
+        let _ = db.prune_spy_patterns(SPY_PATTERN_RETENTION_DAYS);
+        let _ = db.prune_spy_combo_patterns(SPY_PATTERN_RETENTION_DAYS);
         state.last_prune = Instant::now();
     }
 
-    // Pause management
-    let paused = check_pause(db, now)?;
-
-    // Periodic sync
     if let Some(client) = api {
         if state.last_sync.elapsed() >= state.sync_interval {
             sync_today(client, db);
             state.last_sync = Instant::now();
         }
     }
+}
 
+fn observe_and_infer(
+    spy_cfg: &SpySettings,
+    db: &Db,
+    state: &mut DaemonState,
+    now: DateTime<Utc>,
+) -> (ActivitySample, TicketInference, i64) {
     let sample = collect_sample(now);
+
     if state.last_context_key.as_deref() != Some(sample.context_key.as_str()) {
         state.last_context_key = Some(sample.context_key.clone());
         state.stable_since = Some(now);
@@ -153,7 +189,21 @@ fn run_tick(
         state.sticky_until = None;
     }
 
-    let running = db.get_running_entry().ok().flatten();
+    (sample, inference, stable_for_seconds)
+}
+
+fn detect_and_notify(
+    spy_cfg: &SpySettings,
+    hints: &crate::user_config::SpyHints,
+    db: &Db,
+    inference: &TicketInference,
+    sample: &ActivitySample,
+    running: Option<&TimeEntry>,
+    stable_for_seconds: i64,
+    paused: bool,
+    now: DateTime<Utc>,
+    state: &DaemonState,
+) {
     let ignored = is_ignored_app(&sample.focus, &hints.ignored_apps);
 
     let mismatch = if paused || ignored {
@@ -161,9 +211,9 @@ fn run_tick(
     } else {
         build_mismatch_report(
             db,
-            &inference,
+            inference,
             &sample.context_key,
-            running.as_ref(),
+            running,
             stable_for_seconds,
             now,
             spy_cfg.stable_seconds as i64,
@@ -184,30 +234,28 @@ fn run_tick(
         mismatch: mismatch.clone(),
     };
 
-    let sample_payload = to_json_or(&sample, "{}");
+    let sample_payload = to_json_or(sample, "{}");
     let _ = db.log_spy_event("sample", &sample_payload);
     let _ = db.set_spy_state(
-        STATE_RUNTIME,
+        SpyStateKey::Runtime,
         &to_json_or(&snapshot, "{}"),
     );
 
     if let Some(report) = mismatch {
         let serialized = to_json_or(&report, "{}");
         let _ = db.log_spy_event("mismatch", &serialized);
-        let _ = db.set_spy_state(STATE_LAST_MISMATCH, &serialized);
+        let _ = db.set_spy_state(SpyStateKey::LastMismatch, &serialized);
         let _ = db.set_spy_state(
-            STATE_LAST_MATCHES,
+            SpyStateKey::LastMatches,
             &to_json_or(&report.suggestions, "[]"),
         );
 
         if should_notify(db, spy_cfg.notify_cooldown_seconds as i64, now)
             && dispatch_notification(&spy_cfg.notification_mode, &report)
         {
-            let _ = db.set_spy_state(STATE_LAST_NOTIFY_AT, &now.to_rfc3339());
+            let _ = db.set_spy_state(SpyStateKey::LastNotifyAt, &now.to_rfc3339());
         }
     }
-
-    Ok(())
 }
 
 /// Returns `true` if currently paused (auto-resumes expired pauses).
@@ -274,7 +322,7 @@ fn build_mismatch_report(
 }
 
 fn should_notify(db: &Db, cooldown_seconds: i64, now: DateTime<Utc>) -> bool {
-    let Ok(raw) = db.get_spy_state(STATE_LAST_NOTIFY_AT) else {
+    let Ok(raw) = db.get_spy_state(SpyStateKey::LastNotifyAt) else {
         return true;
     };
     let Some(raw) = raw else {

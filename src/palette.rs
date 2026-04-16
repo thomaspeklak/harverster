@@ -262,15 +262,6 @@ fn derive_accent(fg: Hsl, bg: Hsl, is_dark: bool) -> Color {
     }
 }
 
-pub fn ease_out_cubic(t: f32) -> f32 {
-    let t = 1.0 - t;
-    1.0 - t * t * t
-}
-
-pub fn sin_breath(t: f64) -> f32 {
-    ((t * std::f64::consts::PI).sin() * 0.5 + 0.5) as f32
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

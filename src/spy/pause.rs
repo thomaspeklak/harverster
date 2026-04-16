@@ -1,5 +1,5 @@
 use crate::db::Db;
-use crate::spy::types::STATE_PAUSED_UNTIL;
+use crate::spy::types::SpyStateKey;
 use crate::spy::{SpyError, SpyResult};
 use chrono::{DateTime, Duration, Utc};
 
@@ -32,17 +32,17 @@ pub fn pause_for(db: &Db, duration_spec: &str) -> SpyResult<DateTime<Utc>> {
     })?;
 
     let until = Utc::now() + duration;
-    db.set_spy_state(STATE_PAUSED_UNTIL, &until.to_rfc3339())?;
+    db.set_spy_state(SpyStateKey::PausedUntil, &until.to_rfc3339())?;
     Ok(until)
 }
 
 pub fn resume(db: &Db) -> SpyResult<()> {
-    db.delete_spy_state(STATE_PAUSED_UNTIL)?;
+    db.delete_spy_state(SpyStateKey::PausedUntil)?;
     Ok(())
 }
 
 pub fn paused_until(db: &Db) -> SpyResult<Option<DateTime<Utc>>> {
-    let Some(raw) = db.get_spy_state(STATE_PAUSED_UNTIL)? else {
+    let Some(raw) = db.get_spy_state(SpyStateKey::PausedUntil)? else {
         return Ok(None);
     };
 

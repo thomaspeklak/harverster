@@ -1,9 +1,6 @@
 use crate::api::HarvestClient;
 use crate::db::Db;
-use crate::spy::types::{
-    MatchCandidate, MismatchReport, RuntimeSnapshot, STATE_LAST_MATCHES, STATE_LAST_MISMATCH,
-    STATE_RUNTIME,
-};
+use crate::spy::types::{MatchCandidate, MismatchReport, RuntimeSnapshot, SpyStateKey};
 use chrono::Local;
 
 #[derive(Debug, thiserror::Error)]
@@ -17,13 +14,13 @@ pub enum SpyActionError {
 }
 
 pub fn inferred_ticket_from_runtime(db: &Db) -> Option<String> {
-    let raw = db.get_spy_state(STATE_RUNTIME).ok().flatten()?;
+    let raw = db.get_spy_state(SpyStateKey::Runtime).ok().flatten()?;
     let snapshot = serde_json::from_str::<RuntimeSnapshot>(&raw).ok()?;
     snapshot.inference.ticket_key
 }
 
 pub fn load_last_mismatch_report(db: &Db) -> Option<MismatchReport> {
-    let raw = db.get_spy_state(STATE_LAST_MISMATCH).ok().flatten()?;
+    let raw = db.get_spy_state(SpyStateKey::LastMismatch).ok().flatten()?;
     serde_json::from_str::<MismatchReport>(&raw).ok()
 }
 
@@ -34,7 +31,7 @@ pub fn latest_candidates(db: &Db) -> Vec<MatchCandidate> {
         return report.suggestions;
     }
 
-    db.get_spy_state(STATE_LAST_MATCHES)
+    db.get_spy_state(SpyStateKey::LastMatches)
         .ok()
         .flatten()
         .and_then(|raw| serde_json::from_str::<Vec<MatchCandidate>>(&raw).ok())
@@ -42,7 +39,7 @@ pub fn latest_candidates(db: &Db) -> Vec<MatchCandidate> {
 }
 
 pub fn runtime_context_key(db: &Db) -> Option<String> {
-    let raw = db.get_spy_state(STATE_RUNTIME).ok().flatten()?;
+    let raw = db.get_spy_state(SpyStateKey::Runtime).ok().flatten()?;
     let snapshot = serde_json::from_str::<RuntimeSnapshot>(&raw).ok()?;
     if snapshot.sample.context_key.trim().is_empty() {
         None

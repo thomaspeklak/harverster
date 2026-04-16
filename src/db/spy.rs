@@ -1,4 +1,5 @@
 use super::*;
+use crate::spy::types::SpyStateKey;
 
 impl Db {
     pub fn prune_spy_events(&self, keep_hours: u64) -> Result<(), DbError> {
@@ -6,6 +7,22 @@ impl Db {
             "DELETE FROM spy_events
              WHERE ts < datetime('now', ?1)",
             params![format!("-{} hours", keep_hours.max(1))],
+        )?;
+        Ok(())
+    }
+
+    pub fn prune_spy_patterns(&self, keep_days: u64) -> Result<(), DbError> {
+        self.conn.execute(
+            "DELETE FROM spy_patterns WHERE last_seen < datetime('now', ?1)",
+            params![format!("-{} days", keep_days.max(1))],
+        )?;
+        Ok(())
+    }
+
+    pub fn prune_spy_combo_patterns(&self, keep_days: u64) -> Result<(), DbError> {
+        self.conn.execute(
+            "DELETE FROM spy_combo_patterns WHERE last_seen < datetime('now', ?1)",
+            params![format!("-{} days", keep_days.max(1))],
         )?;
         Ok(())
     }
@@ -37,23 +54,23 @@ impl Db {
         Ok(rows.collect::<SqlResult<Vec<_>>>()?)
     }
 
-    pub fn set_spy_state(&self, key: &str, value: &str) -> Result<(), DbError> {
+    pub fn set_spy_state(&self, key: SpyStateKey, value: &str) -> Result<(), DbError> {
         self.conn.execute(
             "INSERT INTO spy_state (key, value, updated_at)
              VALUES (?1, ?2, datetime('now'))
              ON CONFLICT(key) DO UPDATE
              SET value = excluded.value,
                  updated_at = datetime('now')",
-            params![key, value],
+            params![key.as_str(), value],
         )?;
         Ok(())
     }
 
-    pub fn get_spy_state(&self, key: &str) -> Result<Option<String>, DbError> {
+    pub fn get_spy_state(&self, key: SpyStateKey) -> Result<Option<String>, DbError> {
         let mut stmt = self
             .conn
             .prepare("SELECT value FROM spy_state WHERE key = ?1 LIMIT 1")?;
-        let mut rows = stmt.query_map(params![key], |row| row.get::<_, String>(0))?;
+        let mut rows = stmt.query_map(params![key.as_str()], |row| row.get::<_, String>(0))?;
         match rows.next() {
             Some(Ok(value)) => Ok(Some(value)),
             Some(Err(err)) => Err(err.into()),
@@ -61,9 +78,9 @@ impl Db {
         }
     }
 
-    pub fn delete_spy_state(&self, key: &str) -> Result<(), DbError> {
+    pub fn delete_spy_state(&self, key: SpyStateKey) -> Result<(), DbError> {
         self.conn
-            .execute("DELETE FROM spy_state WHERE key = ?1", params![key])?;
+            .execute("DELETE FROM spy_state WHERE key = ?1", params![key.as_str()])?;
         Ok(())
     }
 

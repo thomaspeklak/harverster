@@ -1,12 +1,9 @@
 use chrono::Utc;
+use harvester::cli::{load_service_or_exit, open_db_or_exit};
 use harvester::format::format_elapsed;
-use harvester::service::{self, HarvestService};
 use harvester::spy;
 use harvester::spy::pause;
-use harvester::spy::types::{
-    MatchCandidate, MismatchReport, RuntimeSnapshot, STATE_LAST_MATCHES, STATE_RUNTIME,
-};
-use harvester::credentials;
+use harvester::spy::types::{MatchCandidate, MismatchReport, RuntimeSnapshot, SpyStateKey};
 
 pub fn print_spy_help() {
     eprintln!(
@@ -55,7 +52,7 @@ fn cmd_spy_daemon() {
 }
 
 fn cmd_spy_status() {
-    let db = open_db_or_die();
+    let db = open_db_or_exit();
 
     match pause::paused_until(&db) {
         Ok(Some(until)) if until > Utc::now() => {
@@ -77,7 +74,7 @@ fn cmd_spy_status() {
         Err(err) => eprintln!("Failed to read running entry: {err}"),
     }
 
-    if let Ok(Some(runtime)) = db.get_spy_state(STATE_RUNTIME)
+    if let Ok(Some(runtime)) = db.get_spy_state(SpyStateKey::Runtime)
         && let Ok(snapshot) = serde_json::from_str::<RuntimeSnapshot>(&runtime)
     {
         let ticket = snapshot
@@ -100,7 +97,7 @@ fn cmd_spy_pause(args: &[String]) {
         eprintln!("Usage: harvester-cli spy pause <duration>");
         std::process::exit(1);
     };
-    let db = open_db_or_die();
+    let db = open_db_or_exit();
     match pause::pause_for(&db, duration) {
         Ok(until) => println!("Spy paused until {}", until.to_rfc3339()),
         Err(err) => {
@@ -111,7 +108,7 @@ fn cmd_spy_pause(args: &[String]) {
 }
 
 fn cmd_spy_resume() {
-    let db = open_db_or_die();
+    let db = open_db_or_exit();
     if let Err(err) = pause::resume(&db) {
         eprintln!("Error: {err}");
         std::process::exit(1);
@@ -120,8 +117,8 @@ fn cmd_spy_resume() {
 }
 
 fn cmd_spy_matches() {
-    let db = open_db_or_die();
-    let raw = match db.get_spy_state(STATE_LAST_MATCHES) {
+    let db = open_db_or_exit();
+    let raw = match db.get_spy_state(SpyStateKey::LastMatches) {
         Ok(Some(raw)) => raw,
         Ok(None) => {
             println!("No match suggestions yet");
@@ -158,8 +155,8 @@ fn cmd_spy_matches() {
 }
 
 fn cmd_spy_explain() {
-    let db = open_db_or_die();
-    let Some(raw) = db.get_spy_state(STATE_RUNTIME).ok().flatten() else {
+    let db = open_db_or_exit();
+    let Some(raw) = db.get_spy_state(SpyStateKey::Runtime).ok().flatten() else {
         println!("No runtime snapshot yet. Start `harvester-cli spy daemon` first.");
         return;
     };
@@ -186,7 +183,7 @@ fn cmd_spy_logs(args: &[String]) {
         }
     }
 
-    let db = open_db_or_die();
+    let db = open_db_or_exit();
     match db.get_recent_spy_events(limit) {
         Ok(events) if events.is_empty() => println!("No spy events yet"),
         Ok(events) => {
@@ -203,7 +200,7 @@ fn cmd_spy_logs(args: &[String]) {
 }
 
 fn cmd_spy_fix_note() {
-    let svc = load_or_die();
+    let svc = load_service_or_exit();
     let Some(ticket) = spy::actions::inferred_ticket_from_runtime(&svc.db) else {
         eprintln!("No inferred ticket available in runtime snapshot.");
         std::process::exit(1);
@@ -232,7 +229,7 @@ fn cmd_spy_apply(args: &[String]) {
         std::process::exit(1);
     }
 
-    let svc = load_or_die();
+    let svc = load_service_or_exit();
     let candidates = spy::actions::latest_candidates(&svc.db);
     if candidates.is_empty() {
         eprintln!("No candidate suggestions available yet.");
@@ -307,7 +304,7 @@ fn cmd_spy_notify_test() {
 }
 
 fn cmd_spy_reset() {
-    let db = open_db_or_die();
+    let db = open_db_or_exit();
     match db.reset_spy_data() {
         Ok(()) => println!("Cleared all spy data (events, state, patterns, linear cache)"),
         Err(err) => {
@@ -317,21 +314,3 @@ fn cmd_spy_reset() {
     }
 }
 
-fn open_db_or_die() -> harvester::db::Db {
-    service::open_db().unwrap_or_else(|| {
-        eprintln!("Error: could not open database");
-        std::process::exit(1);
-    })
-}
-
-fn load_or_die() -> HarvestService {
-    let config = credentials::load_config().unwrap_or_else(|e| {
-        eprintln!("Error: {e}");
-        std::process::exit(1);
-    });
-    let db = service::open_db().unwrap_or_else(|| {
-        eprintln!("Error: could not open database");
-        std::process::exit(1);
-    });
-    HarvestService::new(config, db)
-}
