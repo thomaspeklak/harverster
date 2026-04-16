@@ -1,12 +1,13 @@
 mod app_state;
 mod painter;
+mod search_bar;
 
 use app_state::{ActionResult, ActionState, DataCache, SearchState, SyncState};
 use painter::{c32, draw_glow, draw_row, draw_running, draw_search_bg, draw_today};
 
 use chrono::{Local, NaiveDate};
 use eframe::egui;
-use egui::{Color32, CornerRadius, FontId, Rect, RichText, Stroke, StrokeKind, pos2, vec2};
+use egui::{Color32, CornerRadius, Rect, Stroke, StrokeKind, pos2, vec2};
 use harvester::credentials;
 use harvester::fuzzy;
 use harvester::palette::{self, Palette};
@@ -15,14 +16,14 @@ use harvester::user_config;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const WIN_W: f32 = 620.0;
-const PAD: f32 = 16.0;
-const GAP: f32 = 12.0;
-const SEARCH_H: f32 = 52.0;
-const ROW_H: f32 = 44.0;
-const RUNNING_H: f32 = 44.0;
+pub(crate) const WIN_W: f32 = 620.0;
+pub(crate) const PAD: f32 = 16.0;
+pub(crate) const GAP: f32 = 12.0;
+pub(crate) const SEARCH_H: f32 = 52.0;
+pub(crate) const ROW_H: f32 = 44.0;
+pub(crate) const RUNNING_H: f32 = 44.0;
 pub(crate) const TODAY_ROW_H: f32 = 30.0;
-const MAX_VISIBLE: usize = 7;
+pub(crate) const MAX_VISIBLE: usize = 7;
 
 fn main() -> eframe::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("harvester=info"))
@@ -45,15 +46,15 @@ fn main() -> eframe::Result {
     )
 }
 
-struct App {
+pub(crate) struct App {
     service: Option<HarvestService>,
-    pal: Palette,
-    cache: DataCache,
-    search: SearchState,
+    pub(crate) pal: Palette,
+    pub(crate) cache: DataCache,
+    pub(crate) search: SearchState,
     sync: SyncState,
-    action: ActionState,
+    pub(crate) action: ActionState,
     date: NaiveDate,
-    first: bool,
+    pub(crate) first: bool,
 }
 
 impl App {
@@ -72,6 +73,9 @@ impl App {
             .or_default()
             .insert(0, "inter".into());
         cc.egui_ctx.set_fonts(fonts);
+
+        // Enable SVG loader (used for the Phosphor notepad icon in the note prompt)
+        egui_extras::install_image_loaders(&cc.egui_ctx);
 
         // Transparent dark visuals
         let mut vis = egui::Visuals::dark();
@@ -152,7 +156,7 @@ impl App {
         });
     }
 
-    fn rerank(&mut self) {
+    pub(crate) fn rerank(&mut self) {
         self.search.filtered =
             fuzzy::rank_combos(&self.cache.combos, &self.search.query, MAX_VISIBLE);
         if self.search.filtered.is_empty() {
@@ -176,6 +180,12 @@ impl App {
         };
         let cfg = svc.config.clone();
         let date = self.date;
+        let note = self
+            .search
+            .note_prompt
+            .take()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
         let (tx, rx) = std::sync::mpsc::channel();
         self.action.rx = Some(rx);
         self.action.label = Some("Starting...");
@@ -189,7 +199,7 @@ impl App {
             let result = match service::open_db() {
                 Some(db) => {
                     let svc = HarvestService::new(cfg, db);
-                    svc.start_timer(pid, tid, date, "")
+                    svc.start_timer(pid, tid, date, &note)
                         .map(|_| ())
                         .map_err(|e| format!("Failed to start timer: {e}"))
                 }
@@ -197,6 +207,26 @@ impl App {
             };
             let _ = tx.send(ActionResult::StartTimer(result));
         });
+    }
+
+    fn has_selection(&self) -> bool {
+        !self.search.filtered.is_empty() && self.search.sel < self.search.filtered.len()
+    }
+
+    pub(crate) fn enter_note_mode(&mut self) {
+        if self.action.is_busy() || self.search.note_prompt.is_some() {
+            return;
+        }
+        if !self.has_selection() {
+            self.action.error = Some("Select a task first".to_string());
+            return;
+        }
+        self.action.error = None;
+        self.search.note_prompt = Some(String::new());
+    }
+
+    fn exit_note_mode(&mut self) {
+        self.search.note_prompt = None;
     }
 
     fn stop_timer(&mut self) {
@@ -257,9 +287,8 @@ impl eframe::App for App {
         [0.0, 0.0, 0.0, 0.0]
     }
 
-    fn ui(&mut self, _ui: &mut egui::Ui, _frame: &mut eframe::Frame) {}
-
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         self.update_elapsed();
 
         // Check if background sync finished
@@ -312,9 +341,21 @@ impl eframe::App for App {
         let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let up = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
         let down = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+        let ctrl_n =
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::N));
+
+        if ctrl_n {
+            self.enter_note_mode();
+        }
+
+        let in_note_mode = self.search.note_prompt.is_some();
 
         if esc {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            if in_note_mode {
+                self.exit_note_mode();
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
         if up && !self.search.filtered.is_empty() {
             self.search.sel = if self.search.sel == 0 {
@@ -332,7 +373,7 @@ impl eframe::App for App {
         } else if enter {
             self.start_timer(false);
         }
-        if tab {
+        if tab && !in_note_mode {
             self.stop_timer();
         }
 
@@ -345,7 +386,7 @@ impl eframe::App for App {
 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ctx, |ui| {
+            .show_inside(ui, |ui| {
                 let screen = ctx.input(|i| i.viewport_rect());
                 let content = screen.shrink(PAD);
                 let mut cy = content.min.y;
@@ -384,62 +425,8 @@ impl eframe::App for App {
                     cy += RUNNING_H + GAP;
                 }
 
-                // Phase 2: TextEdit widget (mutable borrow of ui)
-                let te_rect = Rect::from_min_size(
-                    pos2(cx + 18.0, cy + (SEARCH_H - 26.0) / 2.0),
-                    vec2(cw - 36.0, 26.0),
-                );
-                let resp = ui.put(
-                    te_rect,
-                    egui::TextEdit::singleline(&mut self.search.query)
-                        .font(FontId::proportional(22.0))
-                        .text_color(c32(pal.fg_primary))
-                        .desired_width(f32::INFINITY)
-                        .frame(egui::Frame::NONE)
-                        .hint_text(
-                            RichText::new("Search projects...")
-                                .color(c32(pal.fg_dim))
-                                .size(22.0),
-                        ),
-                );
-                if resp.changed() {
-                    self.rerank();
-                }
-                if self.first {
-                    resp.request_focus();
-                    self.first = false;
-                }
-                if !resp.has_focus() {
-                    resp.request_focus();
-                }
-
-                // Busy/error indicator inside the right edge of the search bar.
-                if let Some(label) = self.action.label {
-                    // Animated dots so the user can see we're alive.
-                    let dots = match ((time * 2.0) as i64).rem_euclid(4) {
-                        0 => "",
-                        1 => ".",
-                        2 => "..",
-                        _ => "...",
-                    };
-                    let p = ui.painter();
-                    p.text(
-                        pos2(cx + cw - 18.0, cy + SEARCH_H / 2.0),
-                        egui::Align2::RIGHT_CENTER,
-                        format!("{label}{dots}"),
-                        FontId::proportional(13.0),
-                        c32(pal.fg_dim),
-                    );
-                } else if let Some(err) = self.action.error.as_deref() {
-                    let p = ui.painter();
-                    p.text(
-                        pos2(cx + cw - 18.0, cy + SEARCH_H / 2.0),
-                        egui::Align2::RIGHT_CENTER,
-                        err,
-                        FontId::proportional(12.0),
-                        c32(pal.error_color),
-                    );
-                }
+                // Phase 2: interactive search/note bar (see search_bar module).
+                search_bar::draw(self, ui, cx, cy, cw, time);
                 cy += SEARCH_H + GAP;
 
                 // Phase 3: paint results + today (immutable borrow again)

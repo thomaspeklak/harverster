@@ -183,21 +183,29 @@ impl PromptCore {
     }
 
     pub fn apply_selected(&mut self) -> PromptActionOutcome {
+        self.apply_selected_with_note(None)
+    }
+
+    pub fn apply_selected_with_note(&mut self, user_note: Option<&str>) -> PromptActionOutcome {
         let candidates = self.visible_candidates();
         let Some(candidate) = candidates.get(self.selected).cloned() else {
             return PromptActionOutcome::KeepOpen;
         };
 
-        self.apply_candidate(&candidate)
+        self.apply_candidate(&candidate, user_note)
     }
 
-    pub fn apply_candidate(&mut self, candidate: &MatchCandidate) -> PromptActionOutcome {
+    pub fn apply_candidate(
+        &mut self,
+        candidate: &MatchCandidate,
+        user_note: Option<&str>,
+    ) -> PromptActionOutcome {
         let (Some(db), Some(api)) = (&self.db, &self.api) else {
             self.status_line = Some("Missing DB or Harvest credentials".to_string());
             return PromptActionOutcome::KeepOpen;
         };
 
-        match actions::apply_candidate(db, api, candidate, self.ticket.as_deref()) {
+        match actions::apply_candidate(db, api, candidate, self.ticket.as_deref(), user_note) {
             Ok(_) => {
                 actions::learn_selected_candidate(db, candidate);
                 self.status_line = None;
@@ -221,7 +229,7 @@ impl PromptCore {
             return PromptActionOutcome::KeepOpen;
         };
 
-        match actions::apply_ticket_to_running_note(db, api, &ticket) {
+        match actions::apply_ticket_to_running_note(db, api, &ticket, None) {
             Ok(_) => {
                 self.status_line = None;
                 PromptActionOutcome::Close

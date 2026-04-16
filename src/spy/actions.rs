@@ -60,33 +60,79 @@ pub fn learn_selected_candidate(db: &Db, candidate: &MatchCandidate) {
     }
 }
 
+/// Compose the `notes` field for a freshly-created time entry.
+///
+/// Rules (agreed in harvester-kte):
+/// - `ticket` alone → ticket
+/// - `user_note` alone → note
+/// - both present → `"<ticket>\n<user_note>"`
+/// - neither → empty string
+fn compose_notes(ticket: Option<&str>, user_note: Option<&str>) -> String {
+    let ticket = ticket.map(str::trim).filter(|s| !s.is_empty());
+    let note = user_note.map(str::trim).filter(|s| !s.is_empty());
+    match (ticket, note) {
+        (Some(t), Some(n)) => format!("{t}\n{n}"),
+        (Some(t), None) => t.to_string(),
+        (None, Some(n)) => n.to_string(),
+        (None, None) => String::new(),
+    }
+}
+
+/// Append a suffix to the running timer's note, newline-separated, skipping
+/// empty suffixes and avoiding duplicate ticket appends. Returns the composed
+/// note and whether it differs from the existing one.
+fn append_to_running_note(existing: &str, suffix: &str) -> String {
+    let suffix = suffix.trim();
+    if suffix.is_empty() {
+        return existing.to_string();
+    }
+    if existing.trim().is_empty() {
+        return suffix.to_string();
+    }
+    format!("{}\n{}", existing.trim_end(), suffix)
+}
+
 pub fn apply_ticket_to_running_note(
     db: &Db,
     client: &HarvestClient,
     ticket: &str,
+    user_note: Option<&str>,
 ) -> Result<String, SpyActionError> {
     let running = db
         .get_running_entry()?
         .ok_or_else(|| SpyActionError::Other("No running Harvest timer to update.".to_string()))?;
 
-    if running
+    let ticket_already_present = running
         .notes
         .to_uppercase()
-        .contains(&ticket.to_uppercase())
-    {
+        .contains(&ticket.to_uppercase());
+
+    let note_trimmed = user_note.map(str::trim).unwrap_or("");
+
+    if ticket_already_present && note_trimmed.is_empty() {
         return Ok(format!("Running note already includes {ticket}"));
     }
 
-    let new_notes = if running.notes.trim().is_empty() {
-        ticket.to_string()
-    } else {
-        format!("{}\n{}", running.notes.trim_end(), ticket)
-    };
+    let mut new_notes = running.notes.clone();
+    if !ticket_already_present {
+        new_notes = append_to_running_note(&new_notes, ticket);
+    }
+    if !note_trimmed.is_empty() {
+        new_notes = append_to_running_note(&new_notes, note_trimmed);
+    }
+
+    if new_notes == running.notes {
+        return Ok(format!("Running note already includes {ticket}"));
+    }
 
     let updated = client.update_time_entry_notes(running.id, &new_notes)?;
     db.upsert_time_entry(&updated)?;
 
-    Ok(format!("Updated running entry note with {ticket}"))
+    if note_trimmed.is_empty() {
+        Ok(format!("Updated running entry note with {ticket}"))
+    } else {
+        Ok(format!("Updated running entry note with {ticket} + note"))
+    }
 }
 
 pub fn apply_candidate(
@@ -94,14 +140,25 @@ pub fn apply_candidate(
     client: &HarvestClient,
     candidate: &MatchCandidate,
     ticket: Option<&str>,
+    user_note: Option<&str>,
 ) -> Result<String, SpyActionError> {
     if let Some(running) = db.get_running_entry()? {
         if running.project_id == candidate.project_id && running.task_id == candidate.task_id {
             if let Some(ticket) = ticket {
-                return apply_ticket_to_running_note(db, client, ticket);
+                return apply_ticket_to_running_note(db, client, ticket, user_note);
             }
+            let note_trimmed = user_note.map(str::trim).unwrap_or("");
+            if note_trimmed.is_empty() {
+                return Ok(format!(
+                    "Already running: {}",
+                    format_candidate_label(candidate)
+                ));
+            }
+            let new_notes = append_to_running_note(&running.notes, note_trimmed);
+            let updated = client.update_time_entry_notes(running.id, &new_notes)?;
+            db.upsert_time_entry(&updated)?;
             return Ok(format!(
-                "Already running: {}",
+                "Appended note to running: {}",
                 format_candidate_label(candidate)
             ));
         }
@@ -112,14 +169,14 @@ pub fn apply_candidate(
 
     let today = Local::now().date_naive();
     let now = Local::now().time();
-    let notes = ticket.unwrap_or("");
+    let notes = compose_notes(ticket, user_note);
 
     let created = client.create_time_entry(
         candidate.project_id,
         candidate.task_id,
         today,
         Some(now),
-        notes,
+        &notes,
     )?;
 
     db.upsert_time_entry(&created)?;
@@ -136,5 +193,70 @@ pub fn format_candidate_label(candidate: &MatchCandidate) -> String {
         format!("{} > {}", candidate.project_name, candidate.task_name)
     } else {
         format!("{} > {}", candidate.project_code, candidate.task_name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compose_notes_combines_with_newline() {
+        assert_eq!(
+            compose_notes(Some("TICKET-1"), Some("wrote thing")),
+            "TICKET-1\nwrote thing"
+        );
+    }
+
+    #[test]
+    fn compose_notes_ticket_only() {
+        assert_eq!(compose_notes(Some("TICKET-1"), None), "TICKET-1");
+        assert_eq!(compose_notes(Some("TICKET-1"), Some("   ")), "TICKET-1");
+    }
+
+    #[test]
+    fn compose_notes_note_only() {
+        assert_eq!(compose_notes(None, Some("just a note")), "just a note");
+    }
+
+    #[test]
+    fn compose_notes_neither() {
+        assert_eq!(compose_notes(None, None), "");
+        assert_eq!(compose_notes(Some(""), Some("")), "");
+    }
+
+    #[test]
+    fn compose_notes_trims_whitespace() {
+        assert_eq!(
+            compose_notes(Some("  TICKET-1  "), Some("  note  ")),
+            "TICKET-1\nnote"
+        );
+    }
+
+    #[test]
+    fn append_to_running_note_empty_existing() {
+        assert_eq!(append_to_running_note("", "new"), "new");
+    }
+
+    #[test]
+    fn append_to_running_note_empty_suffix_is_noop() {
+        assert_eq!(append_to_running_note("existing", ""), "existing");
+        assert_eq!(append_to_running_note("existing", "   "), "existing");
+    }
+
+    #[test]
+    fn append_to_running_note_appends_with_newline() {
+        assert_eq!(
+            append_to_running_note("TICKET-1", "added"),
+            "TICKET-1\nadded"
+        );
+    }
+
+    #[test]
+    fn append_to_running_note_trims_trailing_whitespace() {
+        assert_eq!(
+            append_to_running_note("TICKET-1\n", "added"),
+            "TICKET-1\nadded"
+        );
     }
 }

@@ -206,7 +206,7 @@ fn cmd_spy_fix_note() {
         std::process::exit(1);
     };
 
-    match spy::actions::apply_ticket_to_running_note(&svc.db, &svc.client, &ticket) {
+    match spy::actions::apply_ticket_to_running_note(&svc.db, &svc.client, &ticket, None) {
         Ok(msg) => println!("{msg}"),
         Err(err) => {
             eprintln!("{err}");
@@ -248,7 +248,7 @@ fn cmd_spy_apply(args: &[String]) {
         .and_then(|report| report.ticket_key)
         .or_else(|| spy::actions::inferred_ticket_from_runtime(&svc.db));
 
-    match spy::actions::apply_candidate(&svc.db, &svc.client, candidate, ticket.as_deref()) {
+    match spy::actions::apply_candidate(&svc.db, &svc.client, candidate, ticket.as_deref(), None) {
         Ok(msg) => {
             spy::actions::learn_selected_candidate(&svc.db, candidate);
             println!("{msg}");

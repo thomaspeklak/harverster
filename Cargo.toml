@@ -21,6 +21,7 @@ env_logger = "0.11"
 eframe = "0.34"
 egui = "0.34"
 regex = "1"
+egui_extras = { version = "0.34", features = ["svg"] }
 gtk = { package = "gtk4", version = "0.11", optional = true }
 gtk4-layer-shell = { version = "0.8", optional = true }
 
@@ -34,5 +35,5 @@ path = "src/bin/harvester_cli/main.rs"
 
 [[bin]]
 name = "harvester-spy-notify"
-path = "src/bin/harvester_spy_notify.rs"
+path = "src/bin/harvester_spy_notify/main.rs"
 required-features = ["wayland-layer-shell"]

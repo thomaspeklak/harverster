@@ -57,6 +57,10 @@ pub struct SearchState {
     pub sel: usize,
     pub filtered: Vec<RankedResult>,
     pub sel_y: f32,
+    /// When `Some`, the search bar is temporarily replaced by a note-entry bar.
+    /// Populated via Ctrl+N; the buffered string is attached to the timer on
+    /// submit, then discarded when note mode exits (never persists).
+    pub note_prompt: Option<String>,
 }
 
 impl Default for SearchState {
@@ -66,6 +70,7 @@ impl Default for SearchState {
             sel: 0,
             filtered: vec![],
             sel_y: 0.0,
+            note_prompt: None,
         }
     }
 }

@@ -1,16 +1,20 @@
+mod css;
+mod layer;
+mod note_mode;
+
 use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::{Application, ApplicationWindow, Orientation};
-use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use harvester::palette::{self, Color, Palette};
+use harvester::palette;
 use harvester::spy::prompt_core::{self, PromptActionOutcome, PromptCore};
 use harvester::user_config::{self, SpyPopupPosition, SpySettings};
-use std::cell::RefCell;
+use layer::CARD_WIDTH;
+use note_mode::NoteMode;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
-const CARD_WIDTH: i32 = 520;
+const NOTEPAD_SVG: &[u8] = include_bytes!("../../../assets/icons/phosphor-notepad.svg");
 
 fn main() {
     let _ = env_logger::Builder::from_env(
@@ -25,6 +29,23 @@ fn main() {
 
     app.connect_activate(build_ui);
     let _ = app.run();
+}
+
+fn notepad_image() -> gtk::Image {
+    let bytes = glib::Bytes::from_static(NOTEPAD_SVG);
+    match gdk::Texture::from_bytes(&bytes) {
+        Ok(texture) => {
+            let image = gtk::Image::from_paintable(Some(&texture));
+            image.set_pixel_size(16);
+            image
+        }
+        Err(err) => {
+            log::warn!("failed to decode phosphor-notepad.svg: {err}; using fallback icon");
+            let image = gtk::Image::from_icon_name("document-edit-symbolic");
+            image.set_pixel_size(16);
+            image
+        }
+    }
 }
 
 fn build_header(heading_text: &str) -> gtk::Box {
@@ -43,10 +64,7 @@ fn build_header(heading_text: &str) -> gtk::Box {
     header
 }
 
-fn build_candidate_rows(
-    core: &Rc<RefCell<PromptCore>>,
-    listbox: &gtk::ListBox,
-) {
+fn build_candidate_rows(core: &Rc<RefCell<PromptCore>>, listbox: &gtk::ListBox) {
     while let Some(child) = listbox.first_child() {
         listbox.remove(&child);
     }
@@ -97,21 +115,66 @@ fn build_candidate_rows(
     }
 }
 
-fn build_action_buttons() -> (gtk::Box, gtk::Button, gtk::Button, gtk::Button) {
-    let actions = gtk::Box::new(Orientation::Horizontal, 8);
+struct ActionsRow {
+    container: gtk::Box,
+    fix_note: gtk::Button,
+    pause: gtk::Button,
+    dismiss: gtk::Button,
+    note_btn: gtk::Button,
+}
+
+fn build_action_buttons() -> ActionsRow {
+    let container = gtk::Box::new(Orientation::Horizontal, 8);
+    let note_btn = gtk::Button::new();
+    note_btn.set_child(Some(&notepad_image()));
+    note_btn.set_tooltip_text(Some("Add note before starting (Ctrl+N)"));
+    note_btn.add_css_class("spy-action");
+    note_btn.add_css_class("spy-icon-btn");
+
     let fix_note = gtk::Button::with_label("Fix note");
     let pause = gtk::Button::with_label("Pause 30m");
     let dismiss = gtk::Button::with_label("Dismiss");
     fix_note.add_css_class("spy-action");
     pause.add_css_class("spy-action");
     dismiss.add_css_class("spy-action");
-    actions.append(&fix_note);
-    actions.append(&pause);
-    actions.append(&dismiss);
-    (actions, fix_note, pause, dismiss)
+
+    container.append(&note_btn);
+    container.append(&fix_note);
+    container.append(&pause);
+    container.append(&dismiss);
+
+    ActionsRow { container, fix_note, pause, dismiss, note_btn }
 }
 
-fn refresh_ui(core: &Rc<RefCell<PromptCore>>, listbox: &gtk::ListBox, status: &gtk::Label) {
+struct NoteRow {
+    container: gtk::Box,
+    entry: gtk::Entry,
+}
+
+fn build_note_row() -> NoteRow {
+    let container = gtk::Box::new(Orientation::Horizontal, 8);
+    container.add_css_class("spy-note-row");
+    container.set_visible(false);
+
+    let icon = notepad_image();
+    icon.set_pixel_size(18);
+
+    let entry = gtk::Entry::new();
+    entry.set_placeholder_text(Some("Note (Enter to start · Esc to cancel)"));
+    entry.add_css_class("spy-note-entry");
+    entry.set_hexpand(true);
+
+    container.append(&icon);
+    container.append(&entry);
+
+    NoteRow { container, entry }
+}
+
+pub(crate) fn refresh_ui(
+    core: &Rc<RefCell<PromptCore>>,
+    listbox: &gtk::ListBox,
+    status: &gtk::Label,
+) {
     build_candidate_rows(core, listbox);
 
     let status_message = core.borrow().status_line().map(str::to_owned);
@@ -121,6 +184,11 @@ fn refresh_ui(core: &Rc<RefCell<PromptCore>>, listbox: &gtk::ListBox, status: &g
     } else {
         status.set_visible(false);
     }
+}
+
+pub(crate) fn flash_status(status: &gtk::Label, message: &str) {
+    status.set_label(message);
+    status.set_visible(true);
 }
 
 fn build_ui(app: &Application) {
@@ -135,7 +203,7 @@ fn build_ui(app: &Application) {
         theme.accent,
     );
 
-    install_css(&pal);
+    css::install_css(&pal);
 
     let core = Rc::new(RefCell::new(PromptCore::load_from_environment()));
 
@@ -148,7 +216,7 @@ fn build_ui(app: &Application) {
     window.add_css_class("spy-window");
 
     if gtk4_layer_shell::is_supported() {
-        setup_layer_shell(&window, &spy_settings);
+        layer::setup_layer_shell(&window, &spy_settings);
     } else {
         log::warn!("gtk4-layer-shell is not supported in this session; using regular GTK window");
     }
@@ -179,7 +247,8 @@ fn build_ui(app: &Application) {
     listbox.set_selection_mode(gtk::SelectionMode::Single);
     listbox.set_activate_on_single_click(false);
 
-    let (actions, fix_note, pause, dismiss) = build_action_buttons();
+    let actions_row = build_action_buttons();
+    let note_row = build_note_row();
 
     let status = gtk::Label::new(None);
     status.set_xalign(0.0);
@@ -188,13 +257,22 @@ fn build_ui(app: &Application) {
     card.append(&header);
     card.append(&search);
     card.append(&listbox);
-    card.append(&actions);
+    card.append(&actions_row.container);
+    card.append(&note_row.container);
     card.append(&status);
 
     revealer.set_child(Some(&card));
     window.set_child(Some(&revealer));
 
     refresh_ui(&core, &listbox, &status);
+
+    let note = NoteMode {
+        active: Rc::new(Cell::new(false)),
+        actions_row: actions_row.container.clone(),
+        note_row: note_row.container.clone(),
+        note_entry: note_row.entry.clone(),
+        search: search.clone(),
+    };
 
     {
         let core = Rc::clone(&core);
@@ -222,7 +300,11 @@ fn build_ui(app: &Application) {
         let listbox_for_refresh = listbox.clone();
         let status = status.clone();
         let window = window.clone();
+        let note = note.clone();
         listbox_for_signal.connect_row_activated(move |_list, row| {
+            if note.is_active() {
+                return;
+            }
             let idx = row.index().max(0) as usize;
             let close = {
                 let mut core = core.borrow_mut();
@@ -242,7 +324,7 @@ fn build_ui(app: &Application) {
         let listbox = listbox.clone();
         let status = status.clone();
         let window = window.clone();
-        fix_note.connect_clicked(move |_| {
+        actions_row.fix_note.connect_clicked(move |_| {
             if matches!(core.borrow_mut().fix_note(), PromptActionOutcome::Close) {
                 window.close();
             } else {
@@ -256,7 +338,7 @@ fn build_ui(app: &Application) {
         let listbox = listbox.clone();
         let status = status.clone();
         let window = window.clone();
-        pause.connect_clicked(move |_| {
+        actions_row.pause.connect_clicked(move |_| {
             if matches!(core.borrow_mut().pause_30m(), PromptActionOutcome::Close) {
                 window.close();
             } else {
@@ -267,8 +349,28 @@ fn build_ui(app: &Application) {
 
     {
         let window = window.clone();
-        dismiss.connect_clicked(move |_| {
+        actions_row.dismiss.connect_clicked(move |_| {
             window.close();
+        });
+    }
+
+    {
+        let core = Rc::clone(&core);
+        let note = note.clone();
+        let status = status.clone();
+        actions_row.note_btn.connect_clicked(move |_| {
+            note.request(&core, &status);
+        });
+    }
+
+    {
+        let core = Rc::clone(&core);
+        let note = note.clone();
+        let listbox = listbox.clone();
+        let status = status.clone();
+        let window = window.clone();
+        note_row.entry.connect_activate(move |_| {
+            note.submit(&core, &listbox, &status, &window);
         });
     }
 
@@ -277,41 +379,61 @@ fn build_ui(app: &Application) {
         let listbox = listbox.clone();
         let status = status.clone();
         let window_for_keys = window.clone();
+        let note = note.clone();
 
         let controller = gtk::EventControllerKey::new();
-        controller.connect_key_pressed(move |_ctrl, key, _code, _state| match key {
-            gdk::Key::Escape => {
-                window_for_keys.close();
-                glib::Propagation::Stop
+        controller.connect_key_pressed(move |_ctrl, key, _code, state| {
+            let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+
+            if ctrl && matches!(key, gdk::Key::n | gdk::Key::N) {
+                note.request(&core, &status);
+                return glib::Propagation::Stop;
             }
-            gdk::Key::Up | gdk::Key::KP_Up => {
-                core.borrow_mut().move_up();
-                refresh_ui(&core, &listbox, &status);
-                glib::Propagation::Stop
+
+            if note.is_active() {
+                return match key {
+                    gdk::Key::Escape => {
+                        note.exit();
+                        glib::Propagation::Stop
+                    }
+                    _ => glib::Propagation::Proceed,
+                };
             }
-            gdk::Key::Down | gdk::Key::KP_Down => {
-                core.borrow_mut().move_down();
-                refresh_ui(&core, &listbox, &status);
-                glib::Propagation::Stop
-            }
-            gdk::Key::Return | gdk::Key::KP_Enter => {
-                if matches!(
-                    core.borrow_mut().apply_selected(),
-                    PromptActionOutcome::Close
-                ) {
+
+            match key {
+                gdk::Key::Escape => {
                     window_for_keys.close();
-                } else {
-                    refresh_ui(&core, &listbox, &status);
+                    glib::Propagation::Stop
                 }
-                glib::Propagation::Stop
+                gdk::Key::Up | gdk::Key::KP_Up => {
+                    core.borrow_mut().move_up();
+                    refresh_ui(&core, &listbox, &status);
+                    glib::Propagation::Stop
+                }
+                gdk::Key::Down | gdk::Key::KP_Down => {
+                    core.borrow_mut().move_down();
+                    refresh_ui(&core, &listbox, &status);
+                    glib::Propagation::Stop
+                }
+                gdk::Key::Return | gdk::Key::KP_Enter => {
+                    if matches!(
+                        core.borrow_mut().apply_selected(),
+                        PromptActionOutcome::Close
+                    ) {
+                        window_for_keys.close();
+                    } else {
+                        refresh_ui(&core, &listbox, &status);
+                    }
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
             }
-            _ => glib::Propagation::Proceed,
         });
         window.add_controller(controller);
     }
 
     if spy_settings.popup_slide_ms > 0 {
-        apply_slide_margin_animation(&window, &spy_settings);
+        layer::apply_slide_margin_animation(&window, &spy_settings);
     }
 
     window.present();
@@ -324,132 +446,4 @@ fn build_ui(app: &Application) {
             let _ = search.grab_focus();
         });
     }
-}
-
-fn setup_layer_shell(window: &ApplicationWindow, spy_settings: &SpySettings) {
-    let margin = spy_settings.popup_margin_px.round() as i32;
-
-    window.init_layer_shell();
-    window.set_namespace(Some("harvester-spy-notify"));
-    window.set_layer(Layer::Overlay);
-    window.set_keyboard_mode(KeyboardMode::OnDemand);
-    window.set_exclusive_zone(0);
-
-    window.set_anchor(Edge::Top, false);
-    window.set_anchor(Edge::Bottom, false);
-    window.set_anchor(Edge::Left, false);
-    window.set_anchor(Edge::Right, false);
-
-    match spy_settings.popup_position {
-        SpyPopupPosition::BottomRight => {
-            window.set_anchor(Edge::Bottom, true);
-            window.set_anchor(Edge::Right, true);
-            window.set_margin(Edge::Bottom, margin);
-            window.set_margin(Edge::Right, margin);
-        }
-        SpyPopupPosition::BottomLeft => {
-            window.set_anchor(Edge::Bottom, true);
-            window.set_anchor(Edge::Left, true);
-            window.set_margin(Edge::Bottom, margin);
-            window.set_margin(Edge::Left, margin);
-        }
-        SpyPopupPosition::TopRight => {
-            window.set_anchor(Edge::Top, true);
-            window.set_anchor(Edge::Right, true);
-            window.set_margin(Edge::Top, margin);
-            window.set_margin(Edge::Right, margin);
-        }
-        SpyPopupPosition::TopLeft => {
-            window.set_anchor(Edge::Top, true);
-            window.set_anchor(Edge::Left, true);
-            window.set_margin(Edge::Top, margin);
-            window.set_margin(Edge::Left, margin);
-        }
-    }
-}
-
-fn apply_slide_margin_animation(window: &ApplicationWindow, spy_settings: &SpySettings) {
-    let duration = Duration::from_millis(spy_settings.popup_slide_ms);
-    if duration.is_zero() {
-        return;
-    }
-
-    let final_margin = spy_settings.popup_margin_px.round() as i32;
-    let start_margin = final_margin - CARD_WIDTH - 16;
-
-    let edge = match spy_settings.popup_position {
-        SpyPopupPosition::BottomRight | SpyPopupPosition::TopRight => Edge::Right,
-        SpyPopupPosition::BottomLeft | SpyPopupPosition::TopLeft => Edge::Left,
-    };
-
-    window.set_margin(edge, start_margin);
-
-    let window = window.clone();
-    let start = Instant::now();
-
-    glib::timeout_add_local(Duration::from_millis(16), move || {
-        let t = (start.elapsed().as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0);
-        let eased = 1.0 - (1.0 - t).powi(3);
-        let margin =
-            (start_margin as f32 + (final_margin - start_margin) as f32 * eased).round() as i32;
-        window.set_margin(edge, margin);
-
-        if t >= 1.0 {
-            glib::ControlFlow::Break
-        } else {
-            glib::ControlFlow::Continue
-        }
-    });
-}
-
-fn palette_to_css(palette: &Palette) -> String {
-    format!(
-        r#".spy-window {{ background-color: transparent; }}
-.spy-card {{ background-color: {}; border: 1px solid {}; border-radius: 14px; padding: 12px 14px; }}
-.spy-heading {{ color: {}; font-size: 17px; font-weight: 600; }}
-.spy-subheading {{ color: {}; font-size: 12px; }}
-.spy-search {{ color: {}; background-color: {}; border: 1px solid {}; border-radius: 10px; padding: 8px; font-size: 18px; }}
-.spy-list, .spy-list row, .spy-list row:selected, .spy-empty-row {{ border: none; }}
-.spy-list row, .spy-empty-row {{ background-color: {}; border-radius: 10px; margin-top: 2px; margin-bottom: 2px; min-height: 44px; padding: 6px 10px; }}
-.spy-list row:selected {{ background-color: {}; }}
-.spy-row-title {{ color: {}; font-size: 15px; font-weight: 500; }}
-.spy-row-subtitle, .spy-empty-label, .spy-status {{ color: {}; font-size: 12px; }}
-button.spy-action {{ background-color: {}; color: {}; border: 1px solid {}; border-radius: 8px; padding: 5px 10px; }}
-button.spy-action:hover {{ background-color: {}; }}
-"#,
-        css_color(palette.bg_base),
-        css_color(palette.border),
-        css_color(palette.fg_primary),
-        css_color(palette.fg_dim),
-        css_color(palette.fg_primary),
-        css_color(palette.bg_input),
-        css_color(palette.border),
-        css_color(palette.bg_surface),
-        css_color(palette.bg_selected),
-        css_color(palette.fg_primary),
-        css_color(palette.fg_dim),
-        css_color(palette.bg_surface),
-        css_color(palette.fg_primary),
-        css_color(palette.border),
-        css_color(palette.bg_selected),
-    )
-}
-
-fn install_css(palette: &Palette) {
-    let css = palette_to_css(palette);
-
-    let provider = gtk::CssProvider::new();
-    provider.load_from_data(&css);
-
-    if let Some(display) = gdk::Display::default() {
-        gtk::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
-    }
-}
-
-fn css_color(c: Color) -> String {
-    format!("rgba({}, {}, {}, {:.3})", c.r, c.g, c.b, c.a as f32 / 255.0)
 }
