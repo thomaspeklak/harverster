@@ -161,3 +161,10 @@ git push                # Push to remote
 ```
 
 <!-- end-bv-agent-instructions -->
+
+---
+
+## Code Size Guardrail
+
+- Keep source files under **500 lines of code (LOC)**.
+- If a file would exceed 500 LOC, split it into smaller modules/helpers instead of growing it further.

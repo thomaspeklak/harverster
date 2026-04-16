@@ -204,7 +204,7 @@ impl PromptCore {
                 PromptActionOutcome::Close
             }
             Err(err) => {
-                self.status_line = Some(err);
+                self.status_line = Some(err.to_string());
                 PromptActionOutcome::KeepOpen
             }
         }
@@ -227,7 +227,7 @@ impl PromptCore {
                 PromptActionOutcome::Close
             }
             Err(err) => {
-                self.status_line = Some(err);
+                self.status_line = Some(err.to_string());
                 PromptActionOutcome::KeepOpen
             }
         }

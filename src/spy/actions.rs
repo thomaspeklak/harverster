@@ -6,6 +6,16 @@ use crate::spy::types::{
 };
 use chrono::Local;
 
+#[derive(Debug, thiserror::Error)]
+pub enum SpyActionError {
+    #[error("api error: {0}")]
+    Api(#[from] crate::api::ApiError),
+    #[error("db error: {0}")]
+    Db(#[from] crate::db::DbError),
+    #[error("{0}")]
+    Other(String),
+}
+
 pub fn inferred_ticket_from_runtime(db: &Db) -> Option<String> {
     let raw = db.get_spy_state(STATE_RUNTIME).ok().flatten()?;
     let snapshot = serde_json::from_str::<RuntimeSnapshot>(&raw).ok()?;
@@ -57,11 +67,10 @@ pub fn apply_ticket_to_running_note(
     db: &Db,
     client: &HarvestClient,
     ticket: &str,
-) -> Result<String, String> {
+) -> Result<String, SpyActionError> {
     let running = db
-        .get_running_entry()
-        .map_err(|err| format!("Failed to read running timer: {err}"))?
-        .ok_or_else(|| "No running Harvest timer to update.".to_string())?;
+        .get_running_entry()?
+        .ok_or_else(|| SpyActionError::Other("No running Harvest timer to update.".to_string()))?;
 
     if running
         .notes
@@ -77,11 +86,8 @@ pub fn apply_ticket_to_running_note(
         format!("{}\n{}", running.notes.trim_end(), ticket)
     };
 
-    let updated = client
-        .update_time_entry_notes(running.id, &new_notes)
-        .map_err(|err| format!("Failed to update note: {err}"))?;
-    db.upsert_time_entry(&updated)
-        .map_err(|err| format!("Failed to persist updated note: {err}"))?;
+    let updated = client.update_time_entry_notes(running.id, &new_notes)?;
+    db.upsert_time_entry(&updated)?;
 
     Ok(format!("Updated running entry note with {ticket}"))
 }
@@ -91,11 +97,8 @@ pub fn apply_candidate(
     client: &HarvestClient,
     candidate: &MatchCandidate,
     ticket: Option<&str>,
-) -> Result<String, String> {
-    if let Some(running) = db
-        .get_running_entry()
-        .map_err(|err| format!("Failed to read running timer: {err}"))?
-    {
+) -> Result<String, SpyActionError> {
+    if let Some(running) = db.get_running_entry()? {
         if running.project_id == candidate.project_id && running.task_id == candidate.task_id {
             if let Some(ticket) = ticket {
                 return apply_ticket_to_running_note(db, client, ticket);
@@ -106,29 +109,23 @@ pub fn apply_candidate(
             ));
         }
 
-        client
-            .stop_time_entry(running.id)
-            .map_err(|err| format!("Failed to stop current timer: {err}"))?;
-        db.clear_running_flags()
-            .map_err(|err| format!("Failed to clear running flags: {err}"))?;
+        client.stop_time_entry(running.id)?;
+        db.clear_running_flags()?;
     }
 
     let today = Local::now().format("%Y-%m-%d").to_string();
     let now = Local::now().format("%H:%M").to_string();
     let notes = ticket.unwrap_or("");
 
-    let created = client
-        .create_time_entry(
-            candidate.project_id,
-            candidate.task_id,
-            &today,
-            Some(&now),
-            notes,
-        )
-        .map_err(|err| format!("Failed to start selected timer: {err}"))?;
+    let created = client.create_time_entry(
+        candidate.project_id,
+        candidate.task_id,
+        &today,
+        Some(&now),
+        notes,
+    )?;
 
-    db.upsert_time_entry(&created)
-        .map_err(|err| format!("Failed to cache started timer: {err}"))?;
+    db.upsert_time_entry(&created)?;
 
     let mut label = format!("Started: {}", format_candidate_label(candidate));
     if let Some(ticket) = ticket {

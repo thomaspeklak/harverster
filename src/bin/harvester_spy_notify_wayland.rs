@@ -27,6 +27,102 @@ fn main() {
     let _ = app.run();
 }
 
+fn build_header(heading_text: &str) -> gtk::Box {
+    let header = gtk::Box::new(Orientation::Vertical, 4);
+
+    let heading = gtk::Label::new(Some(heading_text));
+    heading.set_xalign(0.0);
+    heading.add_css_class("spy-heading");
+
+    let subheading = gtk::Label::new(Some("Type to search all Harvest tasks"));
+    subheading.set_xalign(0.0);
+    subheading.add_css_class("spy-subheading");
+
+    header.append(&heading);
+    header.append(&subheading);
+    header
+}
+
+fn build_candidate_rows(
+    core: &Rc<RefCell<PromptCore>>,
+    listbox: &gtk::ListBox,
+) {
+    while let Some(child) = listbox.first_child() {
+        listbox.remove(&child);
+    }
+
+    let (candidates, selected_idx) = {
+        let snapshot = core.borrow();
+        (snapshot.visible_candidates(), snapshot.selected_index())
+    };
+
+    if candidates.is_empty() {
+        let row = gtk::ListBoxRow::new();
+        row.set_activatable(false);
+        row.set_selectable(false);
+        row.add_css_class("spy-empty-row");
+
+        let label = gtk::Label::new(Some("No matching tasks"));
+        label.set_xalign(0.0);
+        label.add_css_class("spy-empty-label");
+        row.set_child(Some(&label));
+
+        listbox.append(&row);
+    } else {
+        for candidate in &candidates {
+            let row = gtk::ListBoxRow::new();
+            row.add_css_class("spy-row");
+
+            let body = gtk::Box::new(Orientation::Vertical, 2);
+
+            let title = gtk::Label::new(Some(&prompt_core::format_candidate(candidate)));
+            title.set_xalign(0.0);
+            title.add_css_class("spy-row-title");
+            body.append(&title);
+
+            if !candidate.client_name.trim().is_empty() {
+                let subtitle = gtk::Label::new(Some(&candidate.client_name));
+                subtitle.set_xalign(0.0);
+                subtitle.add_css_class("spy-row-subtitle");
+                body.append(&subtitle);
+            }
+
+            row.set_child(Some(&body));
+            listbox.append(&row);
+        }
+
+        if let Some(row) = listbox.row_at_index(selected_idx as i32) {
+            listbox.select_row(Some(&row));
+        }
+    }
+}
+
+fn build_action_buttons() -> (gtk::Box, gtk::Button, gtk::Button, gtk::Button) {
+    let actions = gtk::Box::new(Orientation::Horizontal, 8);
+    let fix_note = gtk::Button::with_label("Fix note");
+    let pause = gtk::Button::with_label("Pause 30m");
+    let dismiss = gtk::Button::with_label("Dismiss");
+    fix_note.add_css_class("spy-action");
+    pause.add_css_class("spy-action");
+    dismiss.add_css_class("spy-action");
+    actions.append(&fix_note);
+    actions.append(&pause);
+    actions.append(&dismiss);
+    (actions, fix_note, pause, dismiss)
+}
+
+fn refresh_ui(core: &Rc<RefCell<PromptCore>>, listbox: &gtk::ListBox, status: &gtk::Label) {
+    build_candidate_rows(core, listbox);
+
+    let status_message = core.borrow().status_line().map(str::to_owned);
+    if let Some(message) = status_message {
+        status.set_label(&message);
+        status.set_visible(true);
+    } else {
+        status.set_visible(false);
+    }
+}
+
 fn build_ui(app: &Application) {
     let theme = user_config::load_theme_settings().unwrap_or_default();
     let (spy_settings, _) =
@@ -73,14 +169,7 @@ fn build_ui(app: &Application) {
     card.add_css_class("spy-card");
     card.set_width_request(CARD_WIDTH);
 
-    let heading = gtk::Label::new(Some(&core.borrow().heading_text()));
-    heading.set_xalign(0.0);
-    heading.add_css_class("spy-heading");
-
-    let subheading = gtk::Label::new(Some("Type to search all Harvest tasks"));
-    subheading.set_xalign(0.0);
-    subheading.add_css_class("spy-subheading");
-
+    let header = build_header(&core.borrow().heading_text());
     let search = gtk::Entry::new();
     search.set_placeholder_text(Some("Search tasks…"));
     search.add_css_class("spy-search");
@@ -90,23 +179,13 @@ fn build_ui(app: &Application) {
     listbox.set_selection_mode(gtk::SelectionMode::Single);
     listbox.set_activate_on_single_click(false);
 
-    let actions = gtk::Box::new(Orientation::Horizontal, 8);
-    let fix_note = gtk::Button::with_label("Fix note");
-    let pause = gtk::Button::with_label("Pause 30m");
-    let dismiss = gtk::Button::with_label("Dismiss");
-    fix_note.add_css_class("spy-action");
-    pause.add_css_class("spy-action");
-    dismiss.add_css_class("spy-action");
-    actions.append(&fix_note);
-    actions.append(&pause);
-    actions.append(&dismiss);
+    let (actions, fix_note, pause, dismiss) = build_action_buttons();
 
     let status = gtk::Label::new(None);
     status.set_xalign(0.0);
     status.add_css_class("spy-status");
 
-    card.append(&heading);
-    card.append(&subheading);
+    card.append(&header);
     card.append(&search);
     card.append(&listbox);
     card.append(&actions);
@@ -247,68 +326,6 @@ fn build_ui(app: &Application) {
     }
 }
 
-fn refresh_ui(core: &Rc<RefCell<PromptCore>>, listbox: &gtk::ListBox, status: &gtk::Label) {
-    while let Some(child) = listbox.first_child() {
-        listbox.remove(&child);
-    }
-
-    let (candidates, selected_idx, status_message) = {
-        let snapshot = core.borrow();
-        (
-            snapshot.visible_candidates(),
-            snapshot.selected_index(),
-            snapshot.status_line().map(str::to_owned),
-        )
-    };
-
-    if candidates.is_empty() {
-        let row = gtk::ListBoxRow::new();
-        row.set_activatable(false);
-        row.set_selectable(false);
-        row.add_css_class("spy-empty-row");
-
-        let label = gtk::Label::new(Some("No matching tasks"));
-        label.set_xalign(0.0);
-        label.add_css_class("spy-empty-label");
-        row.set_child(Some(&label));
-
-        listbox.append(&row);
-    } else {
-        for candidate in candidates {
-            let row = gtk::ListBoxRow::new();
-            row.add_css_class("spy-row");
-
-            let body = gtk::Box::new(Orientation::Vertical, 2);
-
-            let title = gtk::Label::new(Some(&prompt_core::format_candidate(&candidate)));
-            title.set_xalign(0.0);
-            title.add_css_class("spy-row-title");
-            body.append(&title);
-
-            if !candidate.client_name.trim().is_empty() {
-                let subtitle = gtk::Label::new(Some(&candidate.client_name));
-                subtitle.set_xalign(0.0);
-                subtitle.add_css_class("spy-row-subtitle");
-                body.append(&subtitle);
-            }
-
-            row.set_child(Some(&body));
-            listbox.append(&row);
-        }
-
-        if let Some(row) = listbox.row_at_index(selected_idx as i32) {
-            listbox.select_row(Some(&row));
-        }
-    }
-
-    if let Some(message) = status_message {
-        status.set_label(&message);
-        status.set_visible(true);
-    } else {
-        status.set_visible(false);
-    }
-}
-
 fn setup_layer_shell(window: &ApplicationWindow, spy_settings: &SpySettings) {
     let margin = spy_settings.popup_margin_px.round() as i32;
 
@@ -385,85 +402,20 @@ fn apply_slide_margin_animation(window: &ApplicationWindow, spy_settings: &SpySe
     });
 }
 
-fn install_css(palette: &Palette) {
-    let css = format!(
-        r#"
-.spy-window {{
-  background-color: transparent;
-}}
-
-.spy-card {{
-  background-color: {};
-  border: 1px solid {};
-  border-radius: 14px;
-  padding: 12px 14px;
-}}
-
-.spy-heading {{
-  color: {};
-  font-size: 17px;
-  font-weight: 600;
-}}
-
-.spy-subheading {{
-  color: {};
-  font-size: 12px;
-}}
-
-.spy-search {{
-  color: {};
-  background-color: {};
-  border: 1px solid {};
-  border-radius: 10px;
-  padding: 8px;
-  font-size: 18px;
-}}
-
-.spy-list,
-.spy-list row,
-.spy-list row:selected,
-.spy-empty-row {{
-  border: none;
-}}
-
-.spy-list row,
-.spy-empty-row {{
-  background-color: {};
-  border-radius: 10px;
-  margin-top: 2px;
-  margin-bottom: 2px;
-  min-height: 44px;
-  padding: 6px 10px;
-}}
-
-.spy-list row:selected {{
-  background-color: {};
-}}
-
-.spy-row-title {{
-  color: {};
-  font-size: 15px;
-  font-weight: 500;
-}}
-
-.spy-row-subtitle,
-.spy-empty-label,
-.spy-status {{
-  color: {};
-  font-size: 12px;
-}}
-
-button.spy-action {{
-  background-color: {};
-  color: {};
-  border: 1px solid {};
-  border-radius: 8px;
-  padding: 5px 10px;
-}}
-
-button.spy-action:hover {{
-  background-color: {};
-}}
+fn palette_to_css(palette: &Palette) -> String {
+    format!(
+        r#".spy-window {{ background-color: transparent; }}
+.spy-card {{ background-color: {}; border: 1px solid {}; border-radius: 14px; padding: 12px 14px; }}
+.spy-heading {{ color: {}; font-size: 17px; font-weight: 600; }}
+.spy-subheading {{ color: {}; font-size: 12px; }}
+.spy-search {{ color: {}; background-color: {}; border: 1px solid {}; border-radius: 10px; padding: 8px; font-size: 18px; }}
+.spy-list, .spy-list row, .spy-list row:selected, .spy-empty-row {{ border: none; }}
+.spy-list row, .spy-empty-row {{ background-color: {}; border-radius: 10px; margin-top: 2px; margin-bottom: 2px; min-height: 44px; padding: 6px 10px; }}
+.spy-list row:selected {{ background-color: {}; }}
+.spy-row-title {{ color: {}; font-size: 15px; font-weight: 500; }}
+.spy-row-subtitle, .spy-empty-label, .spy-status {{ color: {}; font-size: 12px; }}
+button.spy-action {{ background-color: {}; color: {}; border: 1px solid {}; border-radius: 8px; padding: 5px 10px; }}
+button.spy-action:hover {{ background-color: {}; }}
 "#,
         css_color(palette.bg_base),
         css_color(palette.border),
@@ -480,7 +432,11 @@ button.spy-action:hover {{
         css_color(palette.fg_primary),
         css_color(palette.border),
         css_color(palette.bg_selected),
-    );
+    )
+}
+
+fn install_css(palette: &Palette) {
+    let css = palette_to_css(palette);
 
     let provider = gtk::CssProvider::new();
     provider.load_from_data(&css);
