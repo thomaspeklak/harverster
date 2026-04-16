@@ -42,7 +42,7 @@ fn main() -> eframe::Result {
             .with_decorations(false)
             .with_transparent(true)
             .with_always_on_top()
-            .with_inner_size([WIN_W, 400.0])
+            .with_inner_size([WIN_W, 600.0])
             .with_resizable(false),
         ..Default::default()
     };
@@ -133,6 +133,13 @@ impl App {
         if let Some(svc) = &self.service {
             match svc.reload(self.date) {
                 Ok((combos, today, running)) => {
+                    log::info!(
+                        "reload: combos={} today={} running={} for {}",
+                        combos.len(),
+                        today.len(),
+                        running.is_some(),
+                        self.date
+                    );
                     self.cache.combos = combos;
                     self.cache.today = today;
                     self.cache.running = running;
@@ -290,7 +297,7 @@ impl App {
         if !self.cache.today.is_empty() {
             h += 1.0 + 10.0 + 22.0 + self.cache.today.len() as f32 * TODAY_ROW_H;
         }
-        h.clamp(140.0, 780.0)
+        h.clamp(140.0, 1200.0)
     }
 }
 
