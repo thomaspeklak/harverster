@@ -9,3 +9,6 @@ zig-pkg/
 
 # bv (beads viewer) local config and caches
 .bv/
+
+# Claude agent worktrees
+.claude/worktrees/
