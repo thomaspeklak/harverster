@@ -544,3 +544,55 @@ fn transaction_rolls_back_on_error() {
         .unwrap();
     assert_eq!(is_active, 1, "transaction should have been rolled back");
 }
+
+#[test]
+fn get_entries_in_range_filters_and_orders() {
+    let db = Db::open_memory().unwrap();
+    db.upsert_project(&Project {
+        id: 1,
+        client_id: 100,
+        client_name: "Acme".into(),
+        name: "Widget".into(),
+        code: "ACM-W".into(),
+        is_active: true,
+        is_billable: true,
+    })
+    .unwrap();
+    db.upsert_task(&Task {
+        id: 10,
+        project_id: 1,
+        name: "Build".into(),
+        is_billable: true,
+        is_active: true,
+    })
+    .unwrap();
+
+    let mk = |id: i64, day: u32, start: Option<NaiveTime>, running: bool| TimeEntry {
+        id,
+        project_id: 1,
+        task_id: 10,
+        spent_date: d(2026, 4, day),
+        started_time: start,
+        ended_time: start.map(|s| s + chrono::Duration::hours(1)),
+        hours: 1.0,
+        notes: String::new(),
+        is_running: running,
+        timer_started_at: None,
+        project_code: "ACM-W".into(),
+        project_name: "Widget".into(),
+        client_name: "Acme".into(),
+        task_name: "Build".into(),
+    };
+
+    db.upsert_time_entry(&mk(1, 12, Some(t(9, 0)), false)).unwrap();
+    db.upsert_time_entry(&mk(2, 14, Some(t(9, 0)), false)).unwrap();
+    db.upsert_time_entry(&mk(3, 14, Some(t(13, 0)), false)).unwrap();
+    db.upsert_time_entry(&mk(4, 15, None, false)).unwrap();        // out of range when to=14
+    db.upsert_time_entry(&mk(5, 14, Some(t(15, 0)), true)).unwrap(); // running -> excluded
+
+    let rows = db.get_entries_in_range(d(2026, 4, 13), d(2026, 4, 14)).unwrap();
+
+    // Excludes 2026-04-12 (before `from`), 2026-04-15 (after `to`), and the running entry.
+    let ids: Vec<i64> = rows.iter().map(|e| e.id).collect();
+    assert_eq!(ids, vec![3, 2], "DESC by spent_date then started_time");
+}

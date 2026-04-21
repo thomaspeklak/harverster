@@ -3,26 +3,22 @@ use harvester::models::{RankedCombo, TimeEntry};
 use std::sync::mpsc;
 use std::time::Instant;
 
-/// Result of an in-flight HTTP action dispatched to a background worker.
-/// The string carries a user-visible error message (empty on success path
-/// is unused — we use `Result` instead so success has no payload required).
-pub enum ActionResult {
-    StartTimer(Result<(), String>),
-    StopTimer(Result<(), String>),
+use crate::history_view::FlatRow;
+
+#[derive(Default, Copy, Clone, PartialEq, Eq, Debug)]
+pub enum ViewTab {
+    #[default]
+    Search,
+    History,
 }
 
-/// Tracks an in-flight HTTP action (start/stop timer). Only one action
-/// is permitted at a time; the UI disables the relevant input while pending.
+pub type ActionResult = Result<(), String>;
+
 #[derive(Default)]
 pub struct ActionState {
     pub rx: Option<mpsc::Receiver<ActionResult>>,
-    /// Description shown next to the busy indicator (e.g. "Starting...", "Stopping...").
     pub label: Option<&'static str>,
-    /// If true, the window will be closed once the in-flight action succeeds.
-    /// (Used by Shift+Enter which historically closed immediately after a
-    /// blocking start_timer call.)
     pub close_on_success: bool,
-    /// Last user-visible error from a failed action; rendered in the UI until cleared.
     pub error: Option<String>,
 }
 
@@ -32,35 +28,49 @@ impl ActionState {
     }
 }
 
-/// Data loaded from the database (refreshed after each sync/action).
 pub struct DataCache {
     pub combos: Vec<RankedCombo>,
-    pub today: Vec<TimeEntry>,
     pub running: Option<TimeEntry>,
     pub elapsed: String,
+    /// Non-running entries across the currently-loaded history window.
+    /// DESC by (spent_date, started_time, id).
+    pub history: Vec<TimeEntry>,
+    /// Days (inclusive of today) the history window spans. Grows on infinite
+    /// scroll; reset only on explicit user action.
+    pub history_total_days_loaded: i64,
 }
 
 impl Default for DataCache {
     fn default() -> Self {
         Self {
             combos: vec![],
-            today: vec![],
             running: None,
             elapsed: "00:00:00".into(),
+            history: vec![],
+            history_total_days_loaded: crate::EAGER_DAYS,
         }
     }
 }
 
-/// Search input and selection state.
 pub struct SearchState {
     pub query: String,
     pub sel: usize,
     pub filtered: Vec<RankedResult>,
     pub sel_y: f32,
-    /// When `Some`, the search bar is temporarily replaced by a note-entry bar.
-    /// Populated via Ctrl+N; the buffered string is attached to the timer on
-    /// submit, then discarded when note mode exits (never persists).
+    /// When `Some`, the search bar is a note-entry field. The buffered string
+    /// is attached to the timer on submit, then discarded (never persists).
     pub note_prompt: Option<String>,
+    /// When `Some`, the next Enter dispatches against this exact project/task
+    /// (bypassing the ranked list). Populated by Shift+Enter on a history row.
+    pub staged: Option<StagedTimer>,
+}
+
+#[derive(Clone)]
+pub struct StagedTimer {
+    pub project_id: i64,
+    pub task_id: i64,
+    pub project_code: String,
+    pub task_name: String,
 }
 
 impl Default for SearchState {
@@ -71,12 +81,35 @@ impl Default for SearchState {
             filtered: vec![],
             sel_y: 0.0,
             note_prompt: None,
+            staged: None,
         }
     }
 }
 
-/// Background sync state.
 pub struct SyncState {
     pub last_sync: Instant,
     pub rx: Option<mpsc::Receiver<()>>,
+}
+
+/// `sel` indexes selectable entry rows (day headers are not selectable).
+/// `flat` / `entry_count` / `content_h` / `sel_row_y` are derived from
+/// `cache.history` and rebuilt by `App::rebuild_history_layout` whenever the
+/// history vec or selection changes.
+#[derive(Default)]
+pub struct HistoryState {
+    pub sel: usize,
+    /// Animated content-space y for the selection highlight; lerps toward
+    /// `sel_row_y` each frame.
+    pub sel_y: f32,
+    pub scroll_y: f32,
+    pub needs_ensure_visible: bool,
+    /// Sticky flag: set once the DB yielded no older entries on extend, so the
+    /// infinite-load trigger stops firing every frame. Cleared on `reload()`.
+    pub history_exhausted: bool,
+    pub flat: Vec<FlatRow>,
+    pub entry_count: usize,
+    pub content_h: f32,
+    /// Cached (content-y, height) of the selected entry row; None if no
+    /// selectable entries exist.
+    pub sel_row_y: Option<(f32, f32)>,
 }

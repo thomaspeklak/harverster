@@ -4,7 +4,7 @@ use crate::models::{Config, RankedCombo, TimeEntry};
 use chrono::{Local, NaiveDate};
 use thiserror::Error;
 
-pub type ReloadResult = (Vec<RankedCombo>, Vec<TimeEntry>, Option<TimeEntry>);
+pub type ReloadResult = (Vec<RankedCombo>, Option<TimeEntry>);
 
 #[derive(Error, Debug)]
 pub enum ServiceError {
@@ -53,6 +53,14 @@ impl HarvestService {
 
     pub fn recent_entries(&self, limit: usize) -> Result<Vec<TimeEntry>, DbError> {
         self.db.get_recent_entries(limit)
+    }
+
+    pub fn history_entries(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<Vec<TimeEntry>, DbError> {
+        self.db.get_entries_in_range(from, to)
     }
 
     pub fn start_timer(
@@ -178,14 +186,10 @@ impl HarvestService {
         Ok(())
     }
 
-    pub fn reload(
-        &self,
-        date: NaiveDate,
-    ) -> Result<ReloadResult, DbError> {
+    pub fn reload(&self) -> Result<ReloadResult, DbError> {
         let combos = self.db.get_all_combos()?;
-        let today = self.db.get_today_entries(date)?;
         let running = self.db.get_running_entry()?;
-        Ok((combos, today, running))
+        Ok((combos, running))
     }
 }
 

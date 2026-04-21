@@ -1,10 +1,13 @@
 use eframe::egui;
-use egui::{FontId, Rect, RichText, pos2, vec2};
+use egui::{CornerRadius, FontId, Rect, RichText, Stroke, StrokeKind, pos2, vec2};
 
 use crate::painter::c32;
 use crate::{App, SEARCH_H};
 
 const ICON_W: f32 = 28.0;
+const CHIP_H: f32 = 24.0;
+const CHIP_PAD_X: f32 = 8.0;
+const CHIP_GAP: f32 = 8.0;
 
 /// Phase 2 of the main-window render: the interactive search/note bar with the
 /// notepad icon button and busy/error indicator. Returns the response for the
@@ -32,13 +35,68 @@ pub(crate) fn draw(app: &mut App, ui: &mut egui::Ui, cx: f32, cy: f32, cw: f32, 
         app.enter_note_mode();
     }
 
+    // If a history row has been staged (Shift+Enter), render a compact
+    // [PROJ › TASK] chip left of the TextEdit and shrink the field width.
+    let chip_text: Option<String> = app
+        .search
+        .staged
+        .as_ref()
+        .map(|st| format!("{} › {}", st.project_code, st.task_name));
+    let chip_w = if let Some(text) = chip_text.as_deref() {
+        let galley = ui.painter().layout_no_wrap(
+            text.to_string(),
+            FontId::proportional(12.0),
+            c32(pal.accent),
+        );
+        galley.rect.width() + CHIP_PAD_X * 2.0
+    } else {
+        0.0
+    };
+
+    let te_left = if chip_w > 0.0 {
+        cx + 18.0 + chip_w + CHIP_GAP
+    } else {
+        cx + 18.0
+    };
+    let te_right = cx + cw - 18.0 - ICON_W - 8.0;
     let te_rect = Rect::from_min_size(
-        pos2(cx + 18.0, cy + (SEARCH_H - 26.0) / 2.0),
-        vec2(cw - 36.0 - ICON_W - 8.0, 26.0),
+        pos2(te_left, cy + (SEARCH_H - 26.0) / 2.0),
+        vec2((te_right - te_left).max(40.0), 26.0),
     );
+
+    if let Some(text) = chip_text.as_deref() {
+        let chip_rect = Rect::from_min_size(
+            pos2(cx + 18.0, cy + (SEARCH_H - CHIP_H) / 2.0),
+            vec2(chip_w, CHIP_H),
+        );
+        let p = ui.painter();
+        p.rect_filled(chip_rect, CornerRadius::same(6), c32(pal.bg_selected));
+        p.rect_stroke(
+            chip_rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, c32(pal.accent)),
+            StrokeKind::Inside,
+        );
+        p.text(
+            chip_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            text,
+            FontId::proportional(12.0),
+            c32(pal.accent),
+        );
+    }
+
     let in_note_mode = app.search.note_prompt.is_some();
+    let staged = app.search.staged.is_some();
     let (buffer_ref, hint): (&mut String, &str) = match app.search.note_prompt.as_mut() {
-        Some(note) => (note, "Note (Enter to start · Esc to cancel)"),
+        Some(note) => (
+            note,
+            if staged {
+                "Edit note · Enter to start · Esc to cancel"
+            } else {
+                "Note (Enter to start · Esc to cancel)"
+            },
+        ),
         None => (&mut app.search.query, "Search projects..."),
     };
     let resp = ui.put(

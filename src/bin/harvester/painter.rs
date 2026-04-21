@@ -1,9 +1,8 @@
-use egui::{Color32, CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
+use chrono::NaiveDate;
+use egui::{Color32, CornerRadius, FontId, Rect, Stroke, StrokeKind, pos2, vec2};
 use harvester::format::{end_from_start, format_hm, format_hours, live_hours};
 use harvester::models::{RankedCombo, TimeEntry};
 use harvester::palette::{Color, Palette};
-
-use crate::TODAY_ROW_H;
 
 pub fn draw_running(
     p: &egui::Painter,
@@ -54,12 +53,19 @@ pub fn draw_running(
         FontId::proportional(16.0),
         c32(pal.fg_primary),
     );
-    p.text(
+    let elapsed_r = p.text(
         pos2(r.right() - 16.0, cy),
         egui::Align2::RIGHT_CENTER,
         elapsed,
         FontId::proportional(17.0),
         c32(pal.fg_bright),
+    );
+    p.text(
+        pos2(elapsed_r.left() - 10.0, cy),
+        egui::Align2::RIGHT_CENTER,
+        "Ctrl+S",
+        FontId::proportional(12.0),
+        c32(pal.fg_dim),
     );
 }
 
@@ -131,84 +137,135 @@ pub fn draw_row(
     );
 }
 
-pub fn draw_today(
+pub fn draw_day_header(
     p: &egui::Painter,
     pal: &Palette,
-    start: Pos2,
-    w: f32,
-    entries: &[TimeEntry],
+    r: &Rect,
+    date: NaiveDate,
+    total_hours: f64,
 ) {
-    let total: f64 = entries.iter().map(live_hours).sum();
-
-    p.line_segment(
-        [pos2(start.x, start.y), pos2(start.x + w, start.y)],
-        Stroke::new(1.0, c32(pal.separator)),
-    );
-
-    let hy = start.y + 14.0;
+    let cy = r.center().y;
+    let label = date.format("%a %-d %b").to_string();
     p.text(
-        pos2(start.x + 6.0, hy),
+        pos2(r.left() + 6.0, cy),
         egui::Align2::LEFT_CENTER,
-        "TODAY",
+        label,
         FontId::proportional(12.0),
         c32(pal.fg_dim),
     );
-    p.text(
-        pos2(start.x + w - 6.0, hy),
-        egui::Align2::RIGHT_CENTER,
-        format_hours(total),
-        FontId::proportional(13.0),
-        c32(pal.fg_secondary),
-    );
-
-    for (i, e) in entries.iter().enumerate() {
-        let cy = start.y + 30.0 + i as f32 * TODAY_ROW_H + TODAY_ROW_H / 2.0;
-        let hours = live_hours(e);
-        let tr = match (e.started_time, e.ended_time) {
-            (Some(s), Some(end)) => format!("{}-{}", format_hm(s), format_hm(end)),
-            (Some(s), None) if !e.is_running && hours > 0.0 => {
-                let end = end_from_start(s, hours);
-                format!("{}-{}", format_hm(s), format_hm(end))
-            }
-            (Some(s), None) => format!("{}-..", format_hm(s)),
-            _ => String::new(),
-        };
+    if total_hours > 0.0 {
         p.text(
-            pos2(start.x + 6.0, cy),
-            egui::Align2::LEFT_CENTER,
-            &tr,
-            FontId::proportional(14.0),
-            c32(pal.fg_dim),
-        );
-        let pr = p.text(
-            pos2(start.x + 100.0, cy),
-            egui::Align2::LEFT_CENTER,
-            &e.project_code,
-            FontId::proportional(14.0),
-            c32(pal.fg_primary),
-        );
-        p.text(
-            pos2(pr.right() + 8.0, cy),
-            egui::Align2::LEFT_CENTER,
-            "\u{2022}",
-            FontId::proportional(9.0),
-            c32(pal.fg_dim),
-        );
-        p.text(
-            pos2(pr.right() + 18.0, cy),
-            egui::Align2::LEFT_CENTER,
-            &e.task_name,
-            FontId::proportional(14.0),
+            pos2(r.right() - 6.0, cy),
+            egui::Align2::RIGHT_CENTER,
+            format_hours(total_hours),
+            FontId::proportional(12.0),
             c32(pal.fg_secondary),
         );
-        p.text(
-            pos2(start.x + w - 6.0, cy),
-            egui::Align2::RIGHT_CENTER,
-            format_hours(hours),
-            FontId::proportional(14.0),
-            c32(pal.fg_dim),
-        );
     }
+    p.line_segment(
+        [pos2(r.left() + 6.0, r.bottom() - 1.0), pos2(r.right() - 6.0, r.bottom() - 1.0)],
+        Stroke::new(1.0, c32(pal.separator)),
+    );
+}
+
+pub fn draw_history_row(
+    p: &egui::Painter,
+    pal: &Palette,
+    r: &Rect,
+    entry: &TimeEntry,
+    is_sel: bool,
+) {
+    let cy = r.center().y;
+    let hours = live_hours(entry);
+    let time_range = match (entry.started_time, entry.ended_time) {
+        (Some(s), Some(end)) => format!("{}–{}", format_hm(s), format_hm(end)),
+        (Some(s), None) if hours > 0.0 => {
+            let end = end_from_start(s, hours);
+            format!("{}–{}", format_hm(s), format_hm(end))
+        }
+        (Some(s), None) => format!("{}–..", format_hm(s)),
+        _ => String::from(" "),
+    };
+
+    let proj_c = if is_sel { c32(pal.fg_bright) } else { c32(pal.fg_primary) };
+    let sep_c = if is_sel { c32(pal.accent) } else { c32(pal.fg_dim) };
+    let task_c = if is_sel { c32(pal.fg_primary) } else { c32(pal.fg_secondary) };
+
+    let a = egui::Align2::LEFT_CENTER;
+    p.text(
+        pos2(r.left() + 6.0, cy),
+        a,
+        &time_range,
+        FontId::proportional(13.0),
+        c32(pal.fg_dim),
+    );
+    let pr = p.text(
+        pos2(r.left() + 104.0, cy),
+        a,
+        &entry.project_code,
+        FontId::proportional(14.0),
+        proj_c,
+    );
+    let sr = p.text(
+        pos2(pr.right() + 8.0, cy),
+        a,
+        "\u{203A}",
+        FontId::proportional(16.0),
+        sep_c,
+    );
+    let tr = p.text(
+        pos2(sr.right() + 8.0, cy),
+        a,
+        &entry.task_name,
+        FontId::proportional(14.0),
+        task_c,
+    );
+    let hours_text = format_hours(hours);
+    let hours_r = p.text(
+        pos2(r.right() - 6.0, cy),
+        egui::Align2::RIGHT_CENTER,
+        &hours_text,
+        FontId::proportional(13.0),
+        c32(pal.fg_dim),
+    );
+    if !entry.notes.is_empty() {
+        // Notes area lives between the task-name column and the hours label on the
+        // right. Truncate with ellipsis to keep the row height uniform.
+        let note_min_x = tr.right() + 12.0;
+        let note_max_x = hours_r.left() - 10.0;
+        let avail = note_max_x - note_min_x;
+        if avail > 20.0 {
+            let truncated = truncate_to_width(p, &entry.notes, FontId::proportional(13.0), avail);
+            p.text(
+                pos2(note_min_x, cy),
+                a,
+                truncated,
+                FontId::proportional(13.0),
+                c32(pal.fg_dim),
+            );
+        }
+    }
+}
+
+fn truncate_to_width(p: &egui::Painter, s: &str, font: FontId, max_w: f32) -> String {
+    let galley = p.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE);
+    if galley.rect.width() <= max_w {
+        return s.to_string();
+    }
+    let ellipsis = "…";
+    let mut lo = 0usize;
+    let mut hi = s.chars().count();
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let candidate: String = s.chars().take(mid).collect::<String>() + ellipsis;
+        let g = p.layout_no_wrap(candidate, font.clone(), Color32::WHITE);
+        if g.rect.width() <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    s.chars().take(lo).collect::<String>() + ellipsis
 }
 
 pub fn draw_glow(p: &egui::Painter, rect: &Rect, color: Color32, intensity: f32) {

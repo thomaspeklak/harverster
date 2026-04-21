@@ -149,6 +149,27 @@ impl Db {
         Ok(rows.collect::<SqlResult<Vec<_>>>()?)
     }
 
+    pub fn get_entries_in_range(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<Vec<TimeEntry>, DbError> {
+        let sql = format!(
+            "SELECT {TIME_ENTRY_COLUMNS} \
+             FROM time_entries \
+             WHERE spent_date BETWEEN ?1 AND ?2 AND is_running = 0 \
+             ORDER BY spent_date DESC, \
+                      COALESCE(started_time, '') DESC, \
+                      id DESC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(
+            params![from.to_string(), to.to_string()],
+            row_to_time_entry,
+        )?;
+        Ok(rows.collect::<SqlResult<Vec<_>>>()?)
+    }
+
     pub fn clear_running_flags(&self) -> Result<(), DbError> {
         self.conn.execute(
             "UPDATE time_entries SET is_running = 0 WHERE is_running = 1",

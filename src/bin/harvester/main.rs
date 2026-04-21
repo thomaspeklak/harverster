@@ -1,10 +1,15 @@
+mod actions;
 mod app_state;
+mod history_view;
+mod input;
 mod painter;
 mod search_bar;
+mod search_view;
 mod single_instance;
+mod tabs;
 
-use app_state::{ActionResult, ActionState, DataCache, SearchState, SyncState};
-use painter::{c32, draw_glow, draw_row, draw_running, draw_search_bg, draw_today};
+use app_state::{ActionState, DataCache, HistoryState, SearchState, SyncState, ViewTab};
+use painter::{c32, draw_running, draw_search_bg};
 
 use chrono::{Local, NaiveDate};
 use eframe::egui;
@@ -23,8 +28,13 @@ pub(crate) const GAP: f32 = 12.0;
 pub(crate) const SEARCH_H: f32 = 52.0;
 pub(crate) const ROW_H: f32 = 44.0;
 pub(crate) const RUNNING_H: f32 = 44.0;
-pub(crate) const TODAY_ROW_H: f32 = 30.0;
 pub(crate) const MAX_VISIBLE: usize = 7;
+pub(crate) const TAB_BAR_H: f32 = 28.0;
+pub(crate) const HISTORY_ROW_H: f32 = 32.0;
+pub(crate) const HISTORY_DAY_HEADER_H: f32 = 24.0;
+pub(crate) const HISTORY_AREA_H: f32 = 380.0;
+pub(crate) const EAGER_DAYS: i64 = 7;
+pub(crate) const LOAD_MORE_DAYS: i64 = 7;
 
 fn main() -> eframe::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("harvester=info"))
@@ -60,14 +70,16 @@ pub(crate) struct App {
     pub(crate) search: SearchState,
     sync: SyncState,
     pub(crate) action: ActionState,
-    date: NaiveDate,
+    pub(crate) date: NaiveDate,
     pub(crate) first: bool,
     needs_center: bool,
+    pub(crate) tab: ViewTab,
+    pub(crate) history: HistoryState,
+    last_sent_height: f32,
 }
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        // Load Inter font
         let mut fonts = egui::FontDefinitions::default();
         fonts.font_data.insert(
             "inter".into(),
@@ -82,10 +94,8 @@ impl App {
             .insert(0, "inter".into());
         cc.egui_ctx.set_fonts(fonts);
 
-        // Enable SVG loader (used for the Phosphor notepad icon in the note prompt)
         egui_extras::install_image_loaders(&cc.egui_ctx);
 
-        // Transparent dark visuals
         let mut vis = egui::Visuals::dark();
         vis.panel_fill = Color32::TRANSPARENT;
         vis.window_fill = Color32::TRANSPARENT;
@@ -123,31 +133,48 @@ impl App {
             date,
             first: true,
             needs_center: true,
+            tab: ViewTab::default(),
+            history: HistoryState::default(),
+            last_sent_height: 0.0,
         };
         app.reload();
         app.spawn_sync(true);
         app
     }
 
-    fn reload(&mut self) {
+    pub(crate) fn reload(&mut self) {
         if let Some(svc) = &self.service {
-            match svc.reload(self.date) {
-                Ok((combos, today, running)) => {
-                    log::info!(
-                        "reload: combos={} today={} running={} for {}",
-                        combos.len(),
-                        today.len(),
-                        running.is_some(),
-                        self.date
-                    );
+            match svc.reload() {
+                Ok((combos, running)) => {
                     self.cache.combos = combos;
-                    self.cache.today = today;
                     self.cache.running = running;
                 }
                 Err(e) => log::error!("reload failed: {e}"),
             }
+
+            let span_days = self.cache.history_total_days_loaded.max(1);
+            let from = self.date - chrono::Duration::days(span_days - 1);
+            match svc.history_entries(from, self.date) {
+                Ok(history) => self.cache.history = history,
+                Err(e) => log::error!("history reload failed: {e}"),
+            }
         }
+        self.rebuild_history_layout();
+        self.history.history_exhausted = false;
         self.rerank();
+    }
+
+    pub(crate) fn rebuild_history_layout(&mut self) {
+        let (flat, entries, content_h) = history_view::build_flat_rows(&self.cache.history);
+        self.history.flat = flat;
+        self.history.entry_count = entries;
+        self.history.content_h = content_h;
+        self.refresh_sel_row_y();
+    }
+
+    pub(crate) fn refresh_sel_row_y(&mut self) {
+        self.history.sel_row_y = history_view::nth_entry(&self.history.flat, self.history.sel)
+            .map(|(_, y, h)| (y, h));
     }
 
     fn spawn_sync(&mut self, full: bool) {
@@ -185,99 +212,6 @@ impl App {
         }
     }
 
-    fn start_timer(&mut self, close_on_success: bool) {
-        if self.action.is_busy() {
-            return;
-        }
-        if self.search.filtered.is_empty() || self.search.sel >= self.search.filtered.len() {
-            return;
-        }
-        let combo = &self.cache.combos[self.search.filtered[self.search.sel].index];
-        let (pid, tid) = (combo.project_id, combo.task_id);
-        let Some(svc) = &self.service else {
-            return;
-        };
-        let cfg = svc.config.clone();
-        let date = self.date;
-        let note = self
-            .search
-            .note_prompt
-            .take()
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default();
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.action.rx = Some(rx);
-        self.action.label = Some("Starting...");
-        self.action.close_on_success = close_on_success;
-        self.action.error = None;
-        // Clear the query immediately so the UI feels responsive while the
-        // network call runs; the result handler will reload data on completion.
-        self.search.query.clear();
-        self.rerank();
-        std::thread::spawn(move || {
-            let result = match service::open_db() {
-                Some(db) => {
-                    let svc = HarvestService::new(cfg, db);
-                    svc.start_timer(pid, tid, date, &note)
-                        .map(|_| ())
-                        .map_err(|e| format!("Failed to start timer: {e}"))
-                }
-                None => Err("Failed to open database".to_string()),
-            };
-            let _ = tx.send(ActionResult::StartTimer(result));
-        });
-    }
-
-    fn has_selection(&self) -> bool {
-        !self.search.filtered.is_empty() && self.search.sel < self.search.filtered.len()
-    }
-
-    pub(crate) fn enter_note_mode(&mut self) {
-        if self.action.is_busy() || self.search.note_prompt.is_some() {
-            return;
-        }
-        if !self.has_selection() {
-            self.action.error = Some("Select a task first".to_string());
-            return;
-        }
-        self.action.error = None;
-        self.search.note_prompt = Some(String::new());
-    }
-
-    fn exit_note_mode(&mut self) {
-        self.search.note_prompt = None;
-    }
-
-    fn stop_timer(&mut self) {
-        if self.action.is_busy() {
-            return;
-        }
-        let id = match &self.cache.running {
-            Some(e) => e.id,
-            None => return,
-        };
-        let Some(svc) = &self.service else {
-            return;
-        };
-        let cfg = svc.config.clone();
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.action.rx = Some(rx);
-        self.action.label = Some("Stopping...");
-        self.action.close_on_success = false;
-        self.action.error = None;
-        std::thread::spawn(move || {
-            let result = match service::open_db() {
-                Some(db) => {
-                    let svc = HarvestService::new(cfg, db);
-                    svc.stop_timer(id)
-                        .map_err(|e| format!("Failed to stop timer: {e}"))
-                }
-                None => Err("Failed to open database".to_string()),
-            };
-            let _ = tx.send(ActionResult::StopTimer(result));
-        });
-    }
-
     fn update_elapsed(&mut self) {
         self.cache.elapsed = harvester::format::format_elapsed(
             self.cache.running.as_ref().and_then(|e| e.timer_started_at),
@@ -290,13 +224,18 @@ impl App {
             h += RUNNING_H + GAP;
         }
         h += SEARCH_H + GAP;
-        let n = self.search.filtered.len().min(MAX_VISIBLE);
-        if n > 0 {
-            h += n as f32 * ROW_H + 12.0 + GAP;
+        match self.tab {
+            ViewTab::Search => {
+                let n = self.search.filtered.len().min(MAX_VISIBLE);
+                if n > 0 {
+                    h += n as f32 * ROW_H + 12.0 + GAP;
+                }
+            }
+            ViewTab::History => {
+                h += HISTORY_AREA_H + GAP;
+            }
         }
-        if !self.cache.today.is_empty() {
-            h += 1.0 + 10.0 + 22.0 + self.cache.today.len() as f32 * TODAY_ROW_H;
-        }
+        h += TAB_BAR_H + GAP;
         h.clamp(140.0, 1200.0)
     }
 }
@@ -317,7 +256,6 @@ impl eframe::App for App {
             self.needs_center = false;
         }
 
-        // Check if background sync finished
         if let Some(rx) = &self.sync.rx
             && rx.try_recv().is_ok()
         {
@@ -326,17 +264,13 @@ impl eframe::App for App {
             self.sync.last_sync = Instant::now();
         }
 
-        // Check if a background HTTP action (start/stop timer) finished.
         if let Some(rx) = &self.action.rx
-            && let Ok(result) = rx.try_recv()
+            && let Ok(outcome) = rx.try_recv()
         {
             self.action.rx = None;
             self.action.label = None;
             let close_on_success = self.action.close_on_success;
             self.action.close_on_success = false;
-            let outcome = match result {
-                ActionResult::StartTimer(r) | ActionResult::StopTimer(r) => r,
-            };
             match outcome {
                 Ok(()) => {
                     self.reload();
@@ -348,62 +282,18 @@ impl eframe::App for App {
                 Err(msg) => {
                     log::error!("{msg}");
                     self.action.error = Some(msg);
-                    // Reload anyway: a partial-success may have updated DB state.
                     self.reload();
                 }
             }
         }
 
-        // Re-sync today's entries every 60 seconds (non-blocking)
         if self.sync.last_sync.elapsed() > Duration::from_secs(60) {
             self.spawn_sync(false);
         }
 
-        // Consume nav keys before widgets see them
-        let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        let shift_enter =
-            ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter));
-        let tab = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
-        let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        let up = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
-        let down = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
-        let ctrl_n =
-            ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::N));
+        input::handle(self, &ctx);
 
-        if ctrl_n {
-            self.enter_note_mode();
-        }
-
-        let in_note_mode = self.search.note_prompt.is_some();
-
-        if esc {
-            if in_note_mode {
-                self.exit_note_mode();
-            } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-        }
-        if up && !self.search.filtered.is_empty() {
-            self.search.sel = if self.search.sel == 0 {
-                self.search.filtered.len() - 1
-            } else {
-                self.search.sel - 1
-            };
-        }
-        if down && !self.search.filtered.is_empty() {
-            self.search.sel = (self.search.sel + 1) % self.search.filtered.len();
-        }
-        if shift_enter {
-            // Window will close once the worker completes successfully.
-            self.start_timer(true);
-        } else if enter {
-            self.start_timer(false);
-        }
-        if tab && !in_note_mode {
-            self.stop_timer();
-        }
-
-        // Smooth selection animation
+        // Smooth selection animation (Search-tab only; History manages its own).
         let target = self.search.sel as f32 * ROW_H;
         self.search.sel_y += (target - self.search.sel_y) * 0.3;
 
@@ -455,44 +345,35 @@ impl eframe::App for App {
                 search_bar::draw(self, ui, cx, cy, cw, time);
                 cy += SEARCH_H + GAP;
 
-                // Phase 3: paint results + today (immutable borrow again)
-                let p = ui.painter();
-                let n = self.search.filtered.len().min(MAX_VISIBLE);
-                if n > 0 {
-                    let rh = n as f32 * ROW_H + 12.0;
-                    let rr = Rect::from_min_size(pos2(cx, cy), vec2(cw, rh));
-                    p.rect_filled(rr, CornerRadius::same(12), c32(pal.bg_surface));
-
-                    let sel_rect = Rect::from_min_size(
-                        pos2(rr.left() + 4.0, rr.top() + 6.0 + self.search.sel_y),
-                        vec2(rr.width() - 8.0, ROW_H),
-                    );
-                    draw_glow(p, &sel_rect, c32(pal.accent), 0.25);
-                    p.rect_filled(sel_rect, CornerRadius::same(10), c32(pal.bg_selected));
-
-                    let bar = Rect::from_min_size(
-                        pos2(sel_rect.left() + 3.0, sel_rect.center().y - 14.0),
-                        vec2(3.0, 28.0),
-                    );
-                    p.rect_filled(bar, CornerRadius::same(2), c32(pal.accent));
-
-                    for (i, ranked) in self.search.filtered.iter().take(n).enumerate() {
-                        let combo = &self.cache.combos[ranked.index];
-                        let row_rect = Rect::from_min_size(
-                            pos2(rr.left() + 4.0, rr.top() + 6.0 + i as f32 * ROW_H),
-                            vec2(rr.width() - 8.0, ROW_H),
-                        );
-                        draw_row(p, &pal, &row_rect, combo, i, i == self.search.sel);
-                    }
-                    cy += rh + GAP;
+                // Phase 3: per-tab body.
+                match self.tab {
+                    ViewTab::Search => search_view::render(self, ui, cx, cy, cw),
+                    ViewTab::History => history_view::render(self, ui, cx, cy, cw),
                 }
 
-                if !self.cache.today.is_empty() {
-                    draw_today(p, &pal, pos2(cx, cy), cw, &self.cache.today);
+                // Phase 4: bottom tab bar.
+                let tab_rect = Rect::from_min_size(
+                    pos2(cx, content.max.y - TAB_BAR_H),
+                    vec2(cw, TAB_BAR_H),
+                );
+                if let Some(clicked) = tabs::draw(
+                    ui,
+                    &pal,
+                    tab_rect,
+                    self.tab,
+                    self.cache.history.len(),
+                ) && clicked != self.tab
+                {
+                    self.tab = clicked;
+                    self.action.error = None;
                 }
             });
 
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(WIN_W, self.height())));
+        let h = self.height();
+        if (h - self.last_sent_height).abs() > 0.5 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(WIN_W, h)));
+            self.last_sent_height = h;
+        }
         ctx.request_repaint_after(Duration::from_millis(50));
     }
 }
