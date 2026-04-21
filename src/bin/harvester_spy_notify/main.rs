@@ -143,7 +143,13 @@ fn build_action_buttons() -> ActionsRow {
     container.append(&pause);
     container.append(&dismiss);
 
-    ActionsRow { container, fix_note, pause, dismiss, note_btn }
+    ActionsRow {
+        container,
+        fix_note,
+        pause,
+        dismiss,
+        note_btn,
+    }
 }
 
 struct NoteRow {

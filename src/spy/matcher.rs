@@ -10,23 +10,23 @@ use std::collections::HashMap;
 // points from multiple sources (recency, ticket match, learned preference, etc.).
 
 // Recency bonuses: encourage continuing recently-used tasks.
-const SCORE_RECENT_TODAY: i64 = 30;       // used today or yesterday
-const SCORE_RECENT_WEEK: i64 = 20;        // used within last 7 days
-const SCORE_RECENT_MONTH: i64 = 10;       // used within last 30 days
+const SCORE_RECENT_TODAY: i64 = 30; // used today or yesterday
+const SCORE_RECENT_WEEK: i64 = 20; // used within last 7 days
+const SCORE_RECENT_MONTH: i64 = 10; // used within last 30 days
 
 // Ticket-to-project matching: when a ticket prefix (e.g. "ENG" from "ENG-123")
 // matches a Harvest project code or name, boost that combo heavily.
 const SCORE_PROJECT_CODE_MATCH: i64 = 120; // exact project code contains prefix
-const SCORE_PROJECT_NAME_MATCH: i64 = 80;  // project name contains prefix
+const SCORE_PROJECT_NAME_MATCH: i64 = 80; // project name contains prefix
 
 // Learned context: combos the user has previously selected for this context_key.
 // Dominates other signals so user choices stick.
-const SCORE_LEARNED_BASE: i64 = 300;       // base score for any learned combo
-const SCORE_LEARNED_PER_HIT: i64 = 120;    // additional per historical selection
+const SCORE_LEARNED_BASE: i64 = 300; // base score for any learned combo
+const SCORE_LEARNED_PER_HIT: i64 = 120; // additional per historical selection
 
 // Linear integration: when a Linear issue's project maps to a Harvest project.
 const SCORE_LINEAR_MAP_OVERRIDE: i64 = 220; // explicit linear_project_map match
-const SCORE_LINEAR_TITLE_CAP: i64 = 80;     // cap for fuzzy Linear title match
+const SCORE_LINEAR_TITLE_CAP: i64 = 80; // cap for fuzzy Linear title match
 
 pub fn top_candidates(
     db: &Db,
@@ -177,14 +177,16 @@ mod tests {
             code: project_code.to_string(),
             is_active: true,
             is_billable: true,
-        }).unwrap();
+        })
+        .unwrap();
         db.upsert_task(&crate::models::Task {
             id: task_id,
             project_id,
             name: "Dev".to_string(),
             is_billable: true,
             is_active: true,
-        }).unwrap();
+        })
+        .unwrap();
         // Manually insert a time entry to drive use_count and last_used via the combo view
         for i in 0..use_count {
             let entry = crate::models::TimeEntry {
@@ -219,9 +221,20 @@ mod tests {
         let inference = make_inference(None);
         let candidates = top_candidates(&db, &inference, "context", &[], 5);
 
-        let new_score = candidates.iter().find(|c| c.project_code == "NEW").map(|c| c.score).unwrap_or(0);
-        let old_score = candidates.iter().find(|c| c.project_code == "OLD").map(|c| c.score).unwrap_or(0);
-        assert!(new_score > old_score, "today's combo should score higher: {new_score} vs {old_score}");
+        let new_score = candidates
+            .iter()
+            .find(|c| c.project_code == "NEW")
+            .map(|c| c.score)
+            .unwrap_or(0);
+        let old_score = candidates
+            .iter()
+            .find(|c| c.project_code == "OLD")
+            .map(|c| c.score)
+            .unwrap_or(0);
+        assert!(
+            new_score > old_score,
+            "today's combo should score higher: {new_score} vs {old_score}"
+        );
     }
 
     #[test]
@@ -235,9 +248,20 @@ mod tests {
         let inference = make_inference(Some("ENG-123"));
         let candidates = top_candidates(&db, &inference, "context", &[], 5);
 
-        let eng_score = candidates.iter().find(|c| c.project_code == "ENG").map(|c| c.score).unwrap_or(0);
-        let mkt_score = candidates.iter().find(|c| c.project_code == "MKT").map(|c| c.score).unwrap_or(0);
-        assert!(eng_score > mkt_score, "ENG code should match ENG-123 prefix: {eng_score} vs {mkt_score}");
+        let eng_score = candidates
+            .iter()
+            .find(|c| c.project_code == "ENG")
+            .map(|c| c.score)
+            .unwrap_or(0);
+        let mkt_score = candidates
+            .iter()
+            .find(|c| c.project_code == "MKT")
+            .map(|c| c.score)
+            .unwrap_or(0);
+        assert!(
+            eng_score > mkt_score,
+            "ENG code should match ENG-123 prefix: {eng_score} vs {mkt_score}"
+        );
     }
 
     #[test]
@@ -252,8 +276,19 @@ mod tests {
         let inference = make_inference(None);
         let candidates = top_candidates(&db, &inference, "my-context", &[], 5);
 
-        let eng_score = candidates.iter().find(|c| c.project_code == "ENG").map(|c| c.score).unwrap_or(0);
-        let mkt_score = candidates.iter().find(|c| c.project_code == "MKT").map(|c| c.score).unwrap_or(0);
-        assert!(eng_score > mkt_score + SCORE_LEARNED_BASE, "learned combo should dominate: {eng_score} vs {mkt_score}");
+        let eng_score = candidates
+            .iter()
+            .find(|c| c.project_code == "ENG")
+            .map(|c| c.score)
+            .unwrap_or(0);
+        let mkt_score = candidates
+            .iter()
+            .find(|c| c.project_code == "MKT")
+            .map(|c| c.score)
+            .unwrap_or(0);
+        assert!(
+            eng_score > mkt_score + SCORE_LEARNED_BASE,
+            "learned combo should dominate: {eng_score} vs {mkt_score}"
+        );
     }
 }

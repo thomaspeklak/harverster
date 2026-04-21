@@ -1,6 +1,6 @@
 use crate::{flash_status, refresh_ui};
-use gtk::prelude::*;
 use gtk::ApplicationWindow;
+use gtk::prelude::*;
 use harvester::spy::prompt_core::{PromptActionOutcome, PromptCore};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -64,7 +64,11 @@ impl NoteMode {
     ) {
         let raw = self.note_entry.text().to_string();
         let trimmed = raw.trim();
-        let note_opt = if trimmed.is_empty() { None } else { Some(trimmed) };
+        let note_opt = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
         let close = matches!(
             core.borrow_mut().apply_selected_with_note(note_opt),
             PromptActionOutcome::Close

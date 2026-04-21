@@ -98,8 +98,10 @@ impl Db {
     }
 
     pub fn delete_spy_state(&self, key: SpyStateKey) -> Result<(), DbError> {
-        self.conn
-            .execute("DELETE FROM spy_state WHERE key = ?1", params![key.as_str()])?;
+        self.conn.execute(
+            "DELETE FROM spy_state WHERE key = ?1",
+            params![key.as_str()],
+        )?;
         Ok(())
     }
 

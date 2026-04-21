@@ -52,7 +52,14 @@ pub fn active_window() -> SpyResult<FocusContext> {
     })
 }
 
-pub const TERMINAL_APPS: &[&str] = &["kitty", "alacritty", "wezterm", "foot", "gnome-terminal", "tmux"];
+pub const TERMINAL_APPS: &[&str] = &[
+    "kitty",
+    "alacritty",
+    "wezterm",
+    "foot",
+    "gnome-terminal",
+    "tmux",
+];
 
 pub fn is_terminal_app(focus: &FocusContext) -> bool {
     let class = focus.app_class.to_lowercase();

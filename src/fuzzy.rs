@@ -118,7 +118,11 @@ pub fn rank_combos(combos: &[RankedCombo], query: &str, max_results: usize) -> V
         })
         .collect();
 
-    results.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    results.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     results.truncate(max_results);
     results
 }
@@ -196,7 +200,10 @@ mod tests {
         let b_recency = 1.0;
         let combos = vec![combo("aaa", 20, a_recency), combo("bbb", 1, b_recency)];
         let ranked = rank_combos(&combos, "", 10);
-        assert_eq!(ranked[0].index, 0, "lone recent booking must not beat 20-entry combo");
+        assert_eq!(
+            ranked[0].index, 0,
+            "lone recent booking must not beat 20-entry combo"
+        );
     }
 
     #[test]
@@ -208,6 +215,9 @@ mod tests {
         assert!((usage_bonus(&c1) - 1.0).abs() < 1e-9);
         assert!((usage_bonus(&c2) - 2.0).abs() < 1e-9);
         assert!((usage_bonus(&c3) - 3.0).abs() < 1e-9);
-        assert!((usage_bonus(&c4) - 3.0).abs() < 1e-9, "bonus saturates past count=3");
+        assert!(
+            (usage_bonus(&c4) - 3.0).abs() < 1e-9,
+            "bonus saturates past count=3"
+        );
     }
 }

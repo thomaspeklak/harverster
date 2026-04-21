@@ -37,7 +37,10 @@ pub(crate) fn build_flat_rows(entries: &[TimeEntry]) -> (Vec<FlatRow>, usize, f3
             total += live_hours(&entries[i]);
             i += 1;
         }
-        out.push(FlatRow::Header { date, total_hours: total });
+        out.push(FlatRow::Header {
+            date,
+            total_hours: total,
+        });
         for j in group_start..i {
             out.push(FlatRow::Entry { entry_idx: j });
             entry_count += 1;
@@ -146,7 +149,9 @@ pub(crate) fn render(app: &mut App, ui: &mut egui::Ui, cx: f32, cy: f32, cw: f32
                 let id = ui.id().with(("hist_row", entry_idx));
                 let row_resp = ui.interact(row_rect, id, egui::Sense::click());
                 if row_resp.hovered() && !app.cache.history[*hi].notes.is_empty() {
-                    row_resp.clone().on_hover_text(&app.cache.history[*hi].notes);
+                    row_resp
+                        .clone()
+                        .on_hover_text(&app.cache.history[*hi].notes);
                 }
                 if row_resp.clicked() {
                     clicked_sel = Some(entry_idx);

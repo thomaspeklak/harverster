@@ -17,13 +17,32 @@ pub(crate) fn draw(
     let gap = 8.0;
     let w = (rect.width() - gap) * 0.5;
     let search_rect = Rect::from_min_size(rect.min, vec2(w, rect.height()));
-    let history_rect = Rect::from_min_size(pos2(rect.min.x + w + gap, rect.min.y), vec2(w, rect.height()));
+    let history_rect = Rect::from_min_size(
+        pos2(rect.min.x + w + gap, rect.min.y),
+        vec2(w, rect.height()),
+    );
 
-    let search_resp = ui.interact(search_rect, ui.id().with("tab_search"), egui::Sense::click());
-    let history_resp = ui.interact(history_rect, ui.id().with("tab_history"), egui::Sense::click());
+    let search_resp = ui.interact(
+        search_rect,
+        ui.id().with("tab_search"),
+        egui::Sense::click(),
+    );
+    let history_resp = ui.interact(
+        history_rect,
+        ui.id().with("tab_history"),
+        egui::Sense::click(),
+    );
 
     let p = ui.painter();
-    draw_pill(p, pal, search_rect, "Search", active == ViewTab::Search, search_resp.hovered(), None);
+    draw_pill(
+        p,
+        pal,
+        search_rect,
+        "Search",
+        active == ViewTab::Search,
+        search_resp.hovered(),
+        None,
+    );
     draw_pill(
         p,
         pal,
@@ -76,7 +95,11 @@ fn draw_pill(
         );
     }
 
-    let fg = if active { pal.fg_bright } else { pal.fg_secondary };
+    let fg = if active {
+        pal.fg_bright
+    } else {
+        pal.fg_secondary
+    };
     let text = match count {
         Some(n) if n > 0 => format!("{label} · {n}"),
         _ => label.to_string(),

@@ -163,10 +163,7 @@ impl Db {
                       id DESC"
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(
-            params![from.to_string(), to.to_string()],
-            row_to_time_entry,
-        )?;
+        let rows = stmt.query_map(params![from.to_string(), to.to_string()], row_to_time_entry)?;
         Ok(rows.collect::<SqlResult<Vec<_>>>()?)
     }
 

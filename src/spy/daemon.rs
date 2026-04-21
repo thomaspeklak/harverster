@@ -58,7 +58,8 @@ pub fn run_daemon() -> SpyResult<()> {
         return Ok(());
     }
 
-    let db = crate::service::open_db().ok_or_else(|| SpyError::Message("could not open database".to_string()))?;
+    let db = crate::service::open_db()
+        .ok_or_else(|| SpyError::Message("could not open database".to_string()))?;
     let api = credentials::load_config()
         .ok()
         .map(|cfg| HarvestClient::new(&cfg));
@@ -83,8 +84,7 @@ fn run_tick(
 
     let paused = check_pause(db, now)?;
 
-    let (sample, inference, stable_for_seconds) =
-        observe_and_infer(spy_cfg, db, state, now);
+    let (sample, inference, stable_for_seconds) = observe_and_infer(spy_cfg, db, state, now);
 
     let running = db.get_running_entry().ok().flatten();
 
@@ -136,12 +136,15 @@ fn observe_and_infer(
     if state.last_context_key.as_deref() != Some(sample.context_key.as_str()) {
         state.last_context_key = Some(sample.context_key.clone());
         state.stable_since = Some(now);
-        let payload = to_json_or(&json!({
-            "at": now.to_rfc3339(),
-            "context_key": sample.context_key,
-            "app_class": sample.focus.app_class,
-            "app_title": sample.focus.app_title,
-        }), "{}");
+        let payload = to_json_or(
+            &json!({
+                "at": now.to_rfc3339(),
+                "context_key": sample.context_key,
+                "app_class": sample.focus.app_class,
+                "app_title": sample.focus.app_title,
+            }),
+            "{}",
+        );
         let _ = db.log_spy_event("context_changed", &payload);
     }
 
@@ -238,10 +241,7 @@ fn detect_and_notify(
 
     let sample_payload = to_json_or(sample, "{}");
     let _ = db.log_spy_event("sample", &sample_payload);
-    let _ = db.set_spy_state(
-        SpyStateKey::Runtime,
-        &to_json_or(&snapshot, "{}"),
-    );
+    let _ = db.set_spy_state(SpyStateKey::Runtime, &to_json_or(&snapshot, "{}"));
 
     if let Some(report) = mismatch {
         let serialized = to_json_or(&report, "{}");
@@ -426,5 +426,3 @@ fn parse_rfc3339_utc(raw: &str) -> Option<DateTime<Utc>> {
         .map(|dt| dt.with_timezone(&Utc))
         .ok()
 }
-
-

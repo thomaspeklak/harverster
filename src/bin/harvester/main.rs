@@ -173,8 +173,8 @@ impl App {
     }
 
     pub(crate) fn refresh_sel_row_y(&mut self) {
-        self.history.sel_row_y = history_view::nth_entry(&self.history.flat, self.history.sel)
-            .map(|(_, y, h)| (y, h));
+        self.history.sel_row_y =
+            history_view::nth_entry(&self.history.flat, self.history.sel).map(|(_, y, h)| (y, h));
     }
 
     fn spawn_sync(&mut self, full: bool) {
@@ -352,17 +352,11 @@ impl eframe::App for App {
                 }
 
                 // Phase 4: bottom tab bar.
-                let tab_rect = Rect::from_min_size(
-                    pos2(cx, content.max.y - TAB_BAR_H),
-                    vec2(cw, TAB_BAR_H),
-                );
-                if let Some(clicked) = tabs::draw(
-                    ui,
-                    &pal,
-                    tab_rect,
-                    self.tab,
-                    self.cache.history.len(),
-                ) && clicked != self.tab
+                let tab_rect =
+                    Rect::from_min_size(pos2(cx, content.max.y - TAB_BAR_H), vec2(cw, TAB_BAR_H));
+                if let Some(clicked) =
+                    tabs::draw(ui, &pal, tab_rect, self.tab, self.cache.history.len())
+                    && clicked != self.tab
                 {
                     self.tab = clicked;
                     self.action.error = None;

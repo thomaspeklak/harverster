@@ -584,13 +584,19 @@ fn get_entries_in_range_filters_and_orders() {
         task_name: "Build".into(),
     };
 
-    db.upsert_time_entry(&mk(1, 12, Some(t(9, 0)), false)).unwrap();
-    db.upsert_time_entry(&mk(2, 14, Some(t(9, 0)), false)).unwrap();
-    db.upsert_time_entry(&mk(3, 14, Some(t(13, 0)), false)).unwrap();
-    db.upsert_time_entry(&mk(4, 15, None, false)).unwrap();        // out of range when to=14
-    db.upsert_time_entry(&mk(5, 14, Some(t(15, 0)), true)).unwrap(); // running -> excluded
+    db.upsert_time_entry(&mk(1, 12, Some(t(9, 0)), false))
+        .unwrap();
+    db.upsert_time_entry(&mk(2, 14, Some(t(9, 0)), false))
+        .unwrap();
+    db.upsert_time_entry(&mk(3, 14, Some(t(13, 0)), false))
+        .unwrap();
+    db.upsert_time_entry(&mk(4, 15, None, false)).unwrap(); // out of range when to=14
+    db.upsert_time_entry(&mk(5, 14, Some(t(15, 0)), true))
+        .unwrap(); // running -> excluded
 
-    let rows = db.get_entries_in_range(d(2026, 4, 13), d(2026, 4, 14)).unwrap();
+    let rows = db
+        .get_entries_in_range(d(2026, 4, 13), d(2026, 4, 14))
+        .unwrap();
 
     // Excludes 2026-04-12 (before `from`), 2026-04-15 (after `to`), and the running entry.
     let ids: Vec<i64> = rows.iter().map(|e| e.id).collect();

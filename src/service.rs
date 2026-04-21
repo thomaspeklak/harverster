@@ -323,6 +323,9 @@ mod tests {
             source: DbError::Sqlite(rusqlite::Error::InvalidQuery),
         };
         let msg = format!("{err}");
-        assert!(msg.contains("4242"), "error message should mention the entry id: {msg}");
+        assert!(
+            msg.contains("4242"),
+            "error message should mention the entry id: {msg}"
+        );
     }
 }

@@ -296,7 +296,6 @@ fn ranked_combo_to_candidate(combo: &RankedCombo, score: i64) -> MatchCandidate 
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

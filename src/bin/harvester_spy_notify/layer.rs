@@ -1,6 +1,6 @@
+use gtk::ApplicationWindow;
 use gtk::glib;
 use gtk::prelude::*;
-use gtk::ApplicationWindow;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use harvester::user_config::{SpyPopupPosition, SpySettings};
 use std::time::{Duration, Instant};

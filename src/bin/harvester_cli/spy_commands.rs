@@ -313,4 +313,3 @@ fn cmd_spy_reset() {
         }
     }
 }
-

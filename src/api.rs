@@ -1,7 +1,7 @@
-use crate::models::{harvest_time_format, Config, Project, Task, TimeEntry, User};
+use crate::models::{Config, Project, Task, TimeEntry, User, harvest_time_format};
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
-use reqwest::blocking::Client;
 use reqwest::Method;
+use reqwest::blocking::Client;
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -177,7 +177,12 @@ impl HarvestClient {
     }
 
     /// Drive a paginated endpoint, calling `process` with each page's response.
-    fn paginate<R, F>(&self, path: &str, base_params: &[(&str, &str)], mut process: F) -> Result<(), ApiError>
+    fn paginate<R, F>(
+        &self,
+        path: &str,
+        base_params: &[(&str, &str)],
+        mut process: F,
+    ) -> Result<(), ApiError>
     where
         R: for<'de> Deserialize<'de> + Paginated,
         F: FnMut(&R),

@@ -72,8 +72,7 @@ impl Db {
         if version < 3 {
             // Fix tasks table to use composite PK (project_id, id) since
             // Harvest reuses task IDs across projects.
-            self.conn
-                .execute_batch("DROP TABLE IF EXISTS tasks;")?;
+            self.conn.execute_batch("DROP TABLE IF EXISTS tasks;")?;
 
             self.apply_base_schema()?;
             self.conn.execute_batch("PRAGMA user_version = 3;")?;

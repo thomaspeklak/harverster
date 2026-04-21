@@ -15,7 +15,9 @@ pub fn format_time_entry_label(entry: &TimeEntry) -> String {
 /// on parse failure. With chrono types we either have a `DateTime<Utc>` or we
 /// don't — no parse step, no silent fallback.
 pub fn live_hours(e: &TimeEntry) -> f64 {
-    if e.is_running && let Some(started) = e.timer_started_at {
+    if e.is_running
+        && let Some(started) = e.timer_started_at
+    {
         let secs = Local::now()
             .signed_duration_since(started)
             .num_seconds()
@@ -31,8 +33,7 @@ pub fn end_from_start(started: NaiveTime, hours: f64) -> NaiveTime {
     let added_secs = total_mins * 60;
     let base_secs = started.signed_duration_since(NaiveTime::MIN).num_seconds();
     let wrapped = (base_secs + added_secs).rem_euclid(24 * 3600);
-    NaiveTime::from_num_seconds_from_midnight_opt(wrapped as u32, 0)
-        .unwrap_or(NaiveTime::MIN)
+    NaiveTime::from_num_seconds_from_midnight_opt(wrapped as u32, 0).unwrap_or(NaiveTime::MIN)
 }
 
 pub fn format_hours(hours: f64) -> String {

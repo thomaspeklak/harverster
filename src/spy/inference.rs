@@ -5,7 +5,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::LazyLock;
 
-static TICKET_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b([A-Z][A-Z0-9]{1,9}-\d{1,6})\b").unwrap());
+static TICKET_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b([A-Z][A-Z0-9]{1,9}-\d{1,6})\b").unwrap());
 static NUMBER_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d+\b").unwrap());
 static WHITESPACE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 
@@ -35,7 +36,10 @@ pub fn normalize_context_key(sample: &ActivitySample) -> String {
         parts.push(workspace.clone());
     }
 
-    if crate::spy::hyprland::TERMINAL_APPS.iter().any(|n| sample.focus.app_class.to_lowercase().contains(n)) {
+    if crate::spy::hyprland::TERMINAL_APPS
+        .iter()
+        .any(|n| sample.focus.app_class.to_lowercase().contains(n))
+    {
         if let Some(tmux) = &sample.tmux {
             // Keep stability on session/window level; pane-level command/title tends to be noisy.
             parts.push(tmux.session.clone());

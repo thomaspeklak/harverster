@@ -2,8 +2,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 pub fn launch_prompt_gui(wait: bool) -> Result<bool, String> {
-    let bin = locate_prompt_binary()
-        .ok_or("could not locate harvester-spy-notify binary")?;
+    let bin = locate_prompt_binary().ok_or("could not locate harvester-spy-notify binary")?;
     launch_bin(&bin, wait)
 }
 

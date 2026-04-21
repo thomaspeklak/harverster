@@ -92,9 +92,21 @@ pub fn draw_row(
     idx: usize,
     sel: bool,
 ) {
-    let proj_c = if sel { c32(pal.fg_bright) } else { c32(pal.fg_primary) };
-    let task_c = if sel { c32(pal.fg_primary) } else { c32(pal.fg_secondary) };
-    let sep_c = if sel { c32(pal.accent) } else { c32(pal.fg_dim) };
+    let proj_c = if sel {
+        c32(pal.fg_bright)
+    } else {
+        c32(pal.fg_primary)
+    };
+    let task_c = if sel {
+        c32(pal.fg_primary)
+    } else {
+        c32(pal.fg_secondary)
+    };
+    let sep_c = if sel {
+        c32(pal.accent)
+    } else {
+        c32(pal.fg_dim)
+    };
     let cy = r.center().y;
 
     let a = egui::Align2::LEFT_CENTER;
@@ -163,7 +175,10 @@ pub fn draw_day_header(
         );
     }
     p.line_segment(
-        [pos2(r.left() + 6.0, r.bottom() - 1.0), pos2(r.right() - 6.0, r.bottom() - 1.0)],
+        [
+            pos2(r.left() + 6.0, r.bottom() - 1.0),
+            pos2(r.right() - 6.0, r.bottom() - 1.0),
+        ],
         Stroke::new(1.0, c32(pal.separator)),
     );
 }
@@ -187,9 +202,21 @@ pub fn draw_history_row(
         _ => String::from(" "),
     };
 
-    let proj_c = if is_sel { c32(pal.fg_bright) } else { c32(pal.fg_primary) };
-    let sep_c = if is_sel { c32(pal.accent) } else { c32(pal.fg_dim) };
-    let task_c = if is_sel { c32(pal.fg_primary) } else { c32(pal.fg_secondary) };
+    let proj_c = if is_sel {
+        c32(pal.fg_bright)
+    } else {
+        c32(pal.fg_primary)
+    };
+    let sep_c = if is_sel {
+        c32(pal.accent)
+    } else {
+        c32(pal.fg_dim)
+    };
+    let task_c = if is_sel {
+        c32(pal.fg_primary)
+    } else {
+        c32(pal.fg_secondary)
+    };
 
     let a = egui::Align2::LEFT_CENTER;
     p.text(
@@ -281,4 +308,3 @@ pub fn draw_glow(p: &egui::Painter, rect: &Rect, color: Color32, intensity: f32)
 pub fn c32(c: Color) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
 }
-

@@ -128,7 +128,8 @@ impl App {
             return;
         };
         self.spawn_action("Stopping...", false, move |svc| {
-            svc.stop_timer(id).map_err(|e| format!("Failed to stop timer: {e}"))
+            svc.stop_timer(id)
+                .map_err(|e| format!("Failed to stop timer: {e}"))
         });
     }
 

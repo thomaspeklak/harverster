@@ -181,17 +181,17 @@ pub fn notify_previous_task(entry: &TimeEntry) {
 /// control chars, so stripping is safer and simpler than building a full
 /// `& return & tab &` concatenation chain.
 fn escape_applescript(value: &str) -> String {
-    value
-        .chars()
-        .filter(|c| !c.is_ascii_control())
-        .fold(String::with_capacity(value.len()), |mut acc, c| {
+    value.chars().filter(|c| !c.is_ascii_control()).fold(
+        String::with_capacity(value.len()),
+        |mut acc, c| {
             match c {
                 '\\' => acc.push_str("\\\\"),
                 '"' => acc.push_str("\\\""),
                 _ => acc.push(c),
             }
             acc
-        })
+        },
+    )
 }
 
 #[cfg(test)]
